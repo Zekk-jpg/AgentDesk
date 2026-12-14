@@ -24,9 +24,6 @@ export const SKIPPED_DIRS = new Set([
 
 export const MAX_FILE_BYTES = 1024 * 1024;
 
-const caseInsensitive = process.platform !== 'linux';
-const same = (a: string, b: string) => (caseInsensitive ? a.toLowerCase() === b.toLowerCase() : a === b);
-
 export function sha256(data: string | Buffer): string {
   return createHash('sha256').update(data).digest('hex');
 }
@@ -96,7 +93,9 @@ export class Sandbox {
   /** Throws if agents may not write there (the version-control folder). */
   assertWritable(rel: string): void {
     if (!rel) throw new PathError('That is the project folder itself, not a file.');
-    if (rel.split('/').some((part) => same(part, '.git'))) throw new PathError('Files inside .git cannot be changed.');
+    // Any case, on every system: Git treats ".GIT" as ".git" too, and a project can move
+    // between case-sensitive and case-insensitive file systems.
+    if (rel.split('/').some((part) => part.toLowerCase() === '.git')) throw new PathError('Files inside .git cannot be changed.');
   }
 
   /** The file's bytes, or null if there is no file there. Directories and huge files throw. */
