@@ -728,3 +728,284 @@ code {
   align-items: center;
   gap: 6px;
 }
+
+/* ---- tool steps and changes in messages ---- */
+
+.steps {
+  margin: 4px 0;
+}
+
+.steps summary {
+  cursor: pointer;
+  width: fit-content;
+}
+
+.step-list {
+  list-style: none;
+  margin: 4px 0 2px;
+  padding: 0 0 0 4px;
+  font-size: 12px;
+}
+
+.step {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.step-icon {
+  display: inline-block;
+  width: 16px;
+  color: var(--muted);
+}
+
+.step-ok .step-icon {
+  color: var(--ok);
+}
+
+.step-error .step-icon,
+.step-error .step-detail {
+  color: var(--error);
+}
+
+.activity {
+  max-width: 320px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.changes-note {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.changes-pending {
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
+}
+
+.changes-note button {
+  margin-left: auto;
+}
+
+/* ---- changes panel ---- */
+
+.shell.with-panel.wide-panel {
+  grid-template-columns: 240px minmax(0, 1fr) minmax(360px, 42%);
+}
+
+.count {
+  display: inline-block;
+  min-width: 18px;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.change-sets {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cs {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.cs-pending {
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
+}
+
+.cs-head {
+  display: flex;
+  gap: 4px;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  color: var(--text);
+  border: none;
+  padding: 8px 10px;
+}
+
+.cs-title {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.cs-title > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cs-status {
+  font-weight: 600;
+}
+
+.cs-status-pending {
+  color: var(--accent);
+}
+
+.cs-status-applied {
+  color: var(--ok);
+}
+
+.cs-status-rejected,
+.cs-status-reverted {
+  color: var(--muted);
+}
+
+.cs-note {
+  margin: 0 10px 8px 28px;
+  color: var(--error);
+}
+
+.cs-body {
+  padding: 0 10px 10px;
+}
+
+.cs-actions {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.cs-conflicts {
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--error) 50%, var(--border));
+}
+
+.cs-conflicts ul {
+  margin: 0 0 8px;
+  padding-left: 18px;
+}
+
+.file-diff {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  margin-top: 8px;
+  background: var(--panel);
+  overflow: hidden;
+}
+
+.file-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  color: var(--text);
+  border: none;
+  border-radius: 0;
+  padding: 6px 8px;
+}
+
+.file-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  word-break: normal;
+}
+
+.file-kind {
+  font-size: 11px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.file-kind-create {
+  color: var(--ok);
+}
+
+.file-kind-delete {
+  color: var(--error);
+}
+
+.diff-add {
+  color: var(--ok);
+}
+
+.diff-del {
+  color: var(--error);
+}
+
+.diff {
+  border-top: 1px solid var(--border);
+  font-family: ui-monospace, 'Cascadia Code', Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-x: auto;
+}
+
+.diff-row {
+  display: grid;
+  grid-template-columns: 3.5em 3.5em 1fr;
+  min-width: fit-content;
+}
+
+.diff-row .ln {
+  padding: 0 6px;
+  text-align: right;
+  color: var(--muted);
+  user-select: none;
+  opacity: 0.8;
+}
+
+.diff-row .code {
+  white-space: pre;
+  padding-right: 10px;
+  user-select: text;
+}
+
+.sign {
+  display: inline-block;
+  width: 1.4em;
+  user-select: none;
+  color: var(--muted);
+}
+
+.diff-add.diff-row,
+.diff-row.diff-add {
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+}
+
+.diff-row.diff-del {
+  background: color-mix(in srgb, var(--error) 14%, transparent);
+}
+
+.diff-row.diff-add,
+.diff-row.diff-del {
+  color: var(--text);
+}
+
+.hunk-gap {
+  padding: 0 8px;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--muted) 10%, transparent);
+}
+
+.diff-empty,
+.diff-more {
+  margin: 6px 8px;
+}

@@ -10,6 +10,7 @@ import { SecretStore, type Encryptor } from './secrets/secretStore';
 import { AgentRunner } from './services/agentRunner';
 import { AgentService } from './services/agentService';
 import { AppServices } from './services/appServices';
+import { ChangeSetService } from './services/changeSetService';
 import { ProviderService } from './services/providerService';
 import type { EventSink } from './services/events';
 
@@ -103,14 +104,15 @@ if (!app.requestSingleInstanceLock()) {
     const secrets = new SecretStore(path.join(dataDir, 'secrets.json'), electronEncryptor);
     const providers = new ProviderService(db, secrets, broadcast, createProvider);
     const agents = new AgentService(db, broadcast);
-    const agentRunner = new AgentRunner(db, broadcast, providers);
+    const changeSets = new ChangeSetService(db, broadcast);
+    const agentRunner = new AgentRunner(db, broadcast, providers, changeSets);
     runner = agentRunner;
     agentRunner.recoverInterrupted();
     const services = new AppServices(db, broadcast, {
       afterUserMessage: (message) => agentRunner.handleUserMessage(message),
       beforeConversationsRemoved: (ids) => agentRunner.cancelConversations(ids)
     });
-    registerIpc({ dataDir, services, providers, agents, runner: agentRunner, isTrustedUrl });
+    registerIpc({ dataDir, services, providers, agents, runner: agentRunner, changeSets, isTrustedUrl });
     providers.importLegacyKeys().catch((error: unknown) => console.error('[providers] importing saved keys failed:', error));
 
     createMainWindow();

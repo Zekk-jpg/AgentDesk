@@ -16,6 +16,7 @@ interface MessageRow {
   created_at: string;
   input_tokens: number | null;
   output_tokens: number | null;
+  change_set_id: string | null;
 }
 
 const toMessage = (row: MessageRow): Message => ({
@@ -32,12 +33,13 @@ const toMessage = (row: MessageRow): Message => ({
     row.input_tokens !== null || row.output_tokens !== null
       ? { inputTokens: row.input_tokens ?? 0, outputTokens: row.output_tokens ?? 0 }
       : null,
+  changeSetId: row.change_set_id,
   createdAt: row.created_at
 });
 
 // Token usage lives on the run; messages carry it for display.
 const SELECT = `
-  SELECT m.*, r.input_tokens, r.output_tokens
+  SELECT m.*, r.input_tokens, r.output_tokens, r.change_set_id
   FROM messages m LEFT JOIN agent_runs r ON r.id = m.run_id`;
 
 export type { MessagePage };
@@ -103,6 +105,7 @@ export class MessageRepository {
       error: input.error ?? null,
       runId: input.runId ?? null,
       usage: null,
+      changeSetId: null,
       createdAt: nowIso()
     };
     runNamed(

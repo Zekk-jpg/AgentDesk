@@ -1,13 +1,17 @@
-import type { Agent, Message, MessageStatus, TokenUsage } from '../../shared/domain';
+import type { Agent, Message, MessageStatus, TokenUsage, ToolStep } from '../../shared/domain';
+import { parseTextualToolCall, prepareCall, toolSpecs, toolsFor } from '../agent/tools';
 import { transaction, type Db } from '../db/sqlite';
-import { ProviderError, type ChatMessage, type ChatResult } from '../providers';
+import { ProviderError, type ChatMessage, type ChatRequest, type ChatResult, type ToolCall, type ToolResult } from '../providers';
 import { AgentRepository } from '../repositories/agentRepository';
 import { ConversationRepository } from '../repositories/conversationRepository';
 import { MessageRepository } from '../repositories/messageRepository';
 import { ProviderRepository } from '../repositories/providerRepository';
 import { RunRepository } from '../repositories/runRepository';
+import { ToolCallRepository } from '../repositories/toolCallRepository';
 import { WorkspaceRepository } from '../repositories/workspaceRepository';
+import { FileView } from '../workspace/fileView';
 import { parseMentions } from './agentService';
+import type { ChangeSetService } from './changeSetService';
 import { UserError } from './errors';
 import type { EventSink } from './events';
 import type { ProviderService } from './providerService';
@@ -26,11 +30,22 @@ interface ActiveRun {
 }
 
 const INTERRUPTED = 'Interrupted: AgentDesk was closed while this reply was being written.';
+const WRAP_UP =
+  'You have used all your steps for this reply. Do not call any more tools. Summarize what you did, what you changed, and what is still left to do.';
+
+/** Joins the usage of several model calls. */
+function addUsage(total: TokenUsage | null, more: TokenUsage | null): TokenUsage | null {
+  if (!more) return total;
+  if (!total) return { ...more };
+  return { inputTokens: total.inputTokens + more.inputTokens, outputTokens: total.outputTokens + more.outputTokens };
+}
 
 /**
- * Decides which agents answer a user message and runs them: each run streams one reply into
- * one agent message. Every run ends in a final state (complete, error or cancelled), so no
- * conversation is left waiting on a reply that will never come.
+ * Decides which agents answer a user message and runs them. A run is a loop: call the model,
+ * run the tools it asks for, repeat, until it answers without tools or reaches its step limit
+ * (then it is asked to summarize). Text streams into one agent message; file changes go to the
+ * conversation's pending change set. Every run ends complete, error or cancelled, so no
+ * conversation is left waiting. Runs in one conversation take turns.
  */
 export class AgentRunner {
   private readonly agents: AgentRepository;
@@ -38,8 +53,11 @@ export class AgentRunner {
   private readonly workspaces: WorkspaceRepository;
   private readonly messages: MessageRepository;
   private readonly runs: RunRepository;
+  private readonly toolCalls: ToolCallRepository;
   private readonly providerRecords: ProviderRepository;
   private readonly active = new Map<string, ActiveRun>();
+  /** Per conversation: resolves when its last queued run has finished. */
+  private readonly queues = new Map<string, Promise<void>>();
   private readonly flushIntervalMs: number;
   private readonly contextMessages: number;
   private closed = false;
@@ -48,6 +66,7 @@ export class AgentRunner {
     private readonly db: Db,
     private readonly events: EventSink,
     private readonly providers: Pick<ProviderService, 'resolve'>,
+    private readonly changeSets: ChangeSetService,
     options: RunnerOptions = {}
   ) {
     this.agents = new AgentRepository(db);
@@ -55,7 +74,9 @@ export class AgentRunner {
     this.workspaces = new WorkspaceRepository(db);
     this.messages = new MessageRepository(db);
     this.runs = new RunRepository(db);
+    this.toolCalls = new ToolCallRepository(db);
     this.providerRecords = new ProviderRepository(db);
+    changeSets.isConversationBusy = (conversationId) => this.isConversationBusy(conversationId);
     this.flushIntervalMs = options.flushIntervalMs ?? 80;
     this.contextMessages = options.contextMessages ?? 50;
   }
@@ -118,12 +139,23 @@ export class AgentRunner {
     const controller = new AbortController();
     const entry: ActiveRun = { controller, conversationId, done: Promise.resolve() };
     this.active.set(runId, entry);
-    entry.done = this.execute(runId, agent, trigger, message.id, controller.signal).finally(() => this.active.delete(runId));
+    // Runs in a conversation take turns: each sees the replies (and changes) before it.
+    const previous = this.queues.get(conversationId) ?? Promise.resolve();
+    const done = previous
+      .then(() => this.execute(runId, agent, trigger, message.id, controller.signal))
+      .finally(() => {
+        this.active.delete(runId);
+        if (this.queues.get(conversationId) === done) this.queues.delete(conversationId);
+      });
+    entry.done = done;
+    this.queues.set(conversationId, done);
     return runId;
   }
 
   private async execute(runId: string, agent: Agent, trigger: Message, messageId: string, signal: AbortSignal): Promise<void> {
     let text = '';
+    /** Where the current model call's text starts (to drop it if the call is retried). */
+    let turnStart = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     const flush = () => {
@@ -133,45 +165,113 @@ export class AgentRunner {
       const current = this.messages.get(messageId);
       if (current) this.events.emit({ type: 'message.updated', message: current });
     };
-    const onText = (delta: string) => {
-      text += delta;
+    const scheduleFlush = () => {
       timer ??= setTimeout(flush, this.flushIntervalMs);
     };
 
     let status: Exclude<MessageStatus, 'streaming'> = 'complete';
     let error: string | null = null;
     let usage: TokenUsage | null = null;
+    let view: FileView | null = null;
+    const conversation = this.conversations.get(trigger.conversationId);
+
     try {
+      signal.throwIfAborted();
+      if (!conversation) throw new UserError('The conversation was deleted.');
       const provider = await this.providers.resolve(agent.providerId);
       signal.throwIfAborted(); // stopped while the provider was being set up
-      const request = {
-        model: agent.model,
-        system: this.systemPrompt(agent, trigger.conversationId),
-        messages: this.context(agent, trigger),
-        signal,
-        onText
-      };
-      let result: ChatResult = await provider.chat(request);
-      // Small or overloaded models sometimes return nothing; one retry usually fixes it.
-      if (!text.trim() && result.stopReason === 'end' && !signal.aborted) {
-        const first = result.usage;
-        result = await provider.chat(request);
-        if (first && result.usage) {
-          result.usage = {
-            inputTokens: first.inputTokens + result.usage.inputTokens,
-            outputTokens: first.outputTokens + result.usage.outputTokens
-          };
-        }
+
+      const tools = toolsFor(agent.toolAccess);
+      if (tools.length) {
+        const sandbox = this.changeSets.sandboxFor(conversation.workspaceId);
+        view = new FileView(sandbox, this.changeSets.pendingFiles(conversation.id));
       }
-      usage = result.usage;
-      // Some SDKs end a stream quietly when it is aborted instead of throwing.
-      signal.throwIfAborted();
-      if (result.stopReason === 'refusal') {
-        status = 'error';
-        error = 'The model declined to answer this request.';
-      } else if (result.stopReason === 'max_tokens') {
-        error = 'The reply reached the output limit and was cut short.';
-      } else if (!text.trim()) {
+      const specs = toolSpecs(tools);
+      const history: ChatMessage[] = this.context(agent, trigger);
+      const system = this.systemPrompt(agent, conversation.id, tools.length > 0);
+
+      for (let iteration = 1; ; iteration++) {
+        const wrapUp = iteration > agent.maxSteps;
+        turnStart = text.length;
+        let separated = false;
+        const request: ChatRequest = {
+          model: agent.model,
+          system,
+          messages: history,
+          ...(specs.length && { tools: specs, toolChoice: wrapUp ? ('none' as const) : ('auto' as const) }),
+          signal,
+          onText: (delta) => {
+            // Separate the text of successive model calls by a blank line.
+            if (!separated && turnStart > 0 && delta.trim()) {
+              text += '\n\n';
+              separated = true;
+            }
+            if (text.length > 0 || delta.trim()) text += delta;
+            scheduleFlush();
+          },
+          onRetry: () => {
+            text = text.slice(0, turnStart);
+            separated = false;
+            scheduleFlush();
+          }
+        };
+        let result: ChatResult = await provider.chat(request);
+        usage = addUsage(usage, result.usage);
+        // Small or overloaded models sometimes return nothing; one retry usually fixes it.
+        if (iteration === 1 && !result.text.trim() && !result.toolCalls.length && result.stopReason === 'end') {
+          signal.throwIfAborted();
+          result = await provider.chat(request);
+          usage = addUsage(usage, result.usage);
+        }
+        // Some SDKs end a stream quietly when it is aborted instead of throwing.
+        signal.throwIfAborted();
+
+        if (result.stopReason === 'refusal') {
+          status = 'error';
+          error = 'The model declined to answer this request.';
+          break;
+        }
+
+        let calls = result.toolCalls;
+        let textual = false;
+        if (!calls.length && tools.length && !wrapUp) {
+          const parsed = parseTextualToolCall(result.text, tools.map((t) => t.name));
+          if (parsed) {
+            calls = [{ id: `text_${iteration}`, name: parsed.name, input: parsed.input }];
+            textual = true;
+            // The JSON was the "reply"; don't show it as the agent's text.
+            text = text.slice(0, turnStart);
+            scheduleFlush();
+          }
+        }
+
+        if (!calls.length || wrapUp) {
+          if (result.stopReason === 'max_tokens') error = 'The reply reached the output limit and was cut short.';
+          break;
+        }
+        if (result.stopReason === 'max_tokens') {
+          // A tool input cut off at the limit can still look valid: never run it.
+          status = 'error';
+          error = 'The reply reached the output limit while calling a tool, so the tool was not run.';
+          break;
+        }
+
+        const results = this.runTools(runId, conversation.id, iteration, tools, view!, calls);
+        const note = iteration === agent.maxSteps ? WRAP_UP : undefined;
+        if (textual) {
+          history.push({ role: 'assistant', content: result.text });
+          history.push({
+            role: 'user',
+            content: `Result of ${calls[0]!.name}:\n${results[0]!.isError ? 'Error: ' : ''}${results[0]!.content}${note ? `\n\n${note}` : ''}`
+          });
+        } else {
+          history.push({ role: 'assistant', content: result.text, toolCalls: calls, providerData: result.providerData });
+          history.push({ role: 'tool', results, ...(note && { note }) });
+        }
+        signal.throwIfAborted();
+      }
+
+      if (status === 'complete' && !text.trim() && !view?.changes().length) {
         status = 'error';
         error = 'The model returned an empty reply.';
       }
@@ -188,25 +288,93 @@ export class AgentRunner {
     }
 
     if (this.closed) return; // the app is quitting; the next start marks this run interrupted
+
+    // Keep the run's file changes as a pending change set, even if the run failed or was
+    // stopped: the user decides. In auto mode, a run that finished is applied right away.
+    let changeSetId: string | null = null;
+    if (view && conversation) {
+      try {
+        changeSetId = this.changeSets.saveRunChanges({
+          workspaceId: conversation.workspaceId,
+          conversationId: conversation.id,
+          agentId: agent.id,
+          agentName: agent.name,
+          files: view.changes()
+        });
+        const workspace = this.workspaces.get(conversation.workspaceId);
+        if (changeSetId && status === 'complete' && workspace?.approvalMode === 'auto') {
+          const applied = this.changeSets.autoApply(changeSetId);
+          if (!applied.ok) {
+            error = 'Some files changed on disk while the agent worked, so its changes were not applied. Review them in Changes.';
+          }
+        }
+      } catch (saveError) {
+        console.error('[agent run] saving changes failed:', saveError);
+        error = `The file changes could not be saved: ${describeError(saveError)}`;
+      }
+    }
+
     transaction(this.db, () => {
       this.messages.update(messageId, { content: text, status, error });
       this.runs.finish(runId, { status, error, usage });
+      this.runs.setChangeSet(runId, changeSetId);
     });
     const final = this.messages.get(messageId);
     if (final) this.events.emit({ type: 'message.updated', message: final });
   }
 
-  private systemPrompt(agent: Agent, conversationId: string): string {
+  private runTools(
+    runId: string,
+    conversationId: string,
+    iteration: number,
+    tools: ReturnType<typeof toolsFor>,
+    view: FileView,
+    calls: ToolCall[]
+  ): ToolResult[] {
+    return calls.map((call) => {
+      const prepared = prepareCall(tools, view, call.name, call.input);
+      let step: ToolStep = this.toolCalls.start({ runId, iteration, name: call.name, target: prepared.target, input: call.input });
+      this.events.emit({ type: 'run.step', conversationId, step });
+      const started = performance.now();
+      const outcome = prepared.run();
+      step = this.toolCalls.finish(step, {
+        ok: outcome.ok,
+        detail: outcome.summary.slice(0, 300),
+        durationMs: Math.round(performance.now() - started)
+      });
+      this.events.emit({ type: 'run.step', conversationId, step });
+      return { callId: call.id, content: outcome.content, isError: !outcome.ok };
+    });
+  }
+
+  private systemPrompt(agent: Agent, conversationId: string, hasTools: boolean): string {
     const conversation = this.conversations.get(conversationId);
     const workspace = conversation ? this.workspaces.get(conversation.workspaceId) : null;
     const others = this.agents.listMembers(conversationId).filter((a) => a.id !== agent.id);
+    let fileLine: string;
+    if (!hasTools) {
+      fileLine = "You can't read or change the project's files; if a task needs that, say so.";
+    } else if (agent.toolAccess === 'read') {
+      fileLine =
+        'You can read and search the project with your tools (paths are relative to the project root), but not change files: describe the changes you suggest instead.';
+    } else {
+      const auto = workspace?.approvalMode === 'auto';
+      fileLine = [
+        'You can read, search and change the project with your tools. Paths are relative to the project root.',
+        auto
+          ? 'Your file changes are applied to the project when you finish your reply; the user can undo them.'
+          : 'Your file changes are not written to disk right away: they are collected and shown to the user, who approves or rejects them. Until then you see your own changes when you read the files.',
+        'Read a file before you change it, prefer edit_file for small changes, and keep changes focused on the request.',
+        'At the end, say briefly what you changed.'
+      ].join(' ');
+    }
     const lines = [
       `You are @${agent.name}, an AI agent in AgentDesk, a desktop app where a person and AI agents work together on software projects.`,
       workspace && conversation ? `This conversation is #${conversation.title} in the project "${workspace.name}".` : '',
       others.length > 0
         ? `Other agents here: ${others.map((a) => `@${a.name}`).join(', ')}. Their messages appear as "[@name]: ...".`
         : '',
-      "You can't read or change the project's files yet; if a task needs that, say so.",
+      fileLine,
       'Reply in Markdown.'
     ].filter(Boolean);
     return agent.systemPrompt ? `${agent.systemPrompt}\n\n${lines.join('\n')}` : lines.join('\n');
@@ -214,13 +382,13 @@ export class AgentRunner {
 
   /** Recent finished messages as a chat transcript from this agent's point of view. */
   private context(agent: Agent, trigger: Message): ChatMessage[] {
-    const transcript: ChatMessage[] = [];
+    const transcript: { role: 'user' | 'assistant'; content: string }[] = [];
     for (const m of this.messages.recentFinished(trigger.conversationId, trigger.id, this.contextMessages)) {
       if (!m.content.trim() || m.authorKind === 'system') continue;
       const own = m.authorKind === 'agent' && m.authorId === agent.id;
-      const entry: ChatMessage = own
-        ? { role: 'assistant', content: m.content }
-        : { role: 'user', content: m.authorKind === 'agent' ? `[@${m.authorName ?? 'agent'}]: ${m.content}` : m.content };
+      const entry = own
+        ? { role: 'assistant' as const, content: m.content }
+        : { role: 'user' as const, content: m.authorKind === 'agent' ? `[@${m.authorName ?? 'agent'}]: ${m.content}` : m.content };
       const last = transcript.at(-1);
       if (last && last.role === entry.role) last.content += `\n\n${entry.content}`;
       else transcript.push(entry);
@@ -243,8 +411,17 @@ export class AgentRunner {
     for (const run of this.active.values()) if (ids.has(run.conversationId)) run.controller.abort();
   }
 
+  isConversationBusy(conversationId: string): boolean {
+    for (const run of this.active.values()) if (run.conversationId === conversationId) return true;
+    return false;
+  }
+
   isRunning(runId: string): boolean {
     return this.active.has(runId);
+  }
+
+  steps(runId: string): ToolStep[] {
+    return this.toolCalls.listByRun(runId);
   }
 
   /** Resolves when every run in flight has finished (for tests and orderly shutdown). */

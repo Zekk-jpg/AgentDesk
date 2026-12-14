@@ -1,8 +1,14 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { AgentInput } from '../../shared/api';
-import type { Agent, Provider } from '../../shared/domain';
+import type { Agent, Provider, ToolAccess } from '../../shared/domain';
 import { cacheAgent, errorText, useAgents, useProviders } from './data';
+
+const ACCESS_LABEL: Record<ToolAccess, string> = {
+  write: 'Read and change files',
+  read: 'Read files only',
+  none: 'No file access'
+};
 
 /** A sensible first model per provider kind; the user can pick any other. */
 const DEFAULT_MODEL: Partial<Record<Provider['kind'], string>> = { anthropic: 'claude-opus-5-5' };
@@ -31,7 +37,8 @@ export function AgentsSettings() {
               <div className="item-head">
                 <strong>@{agent.name}</strong>
                 <span className="muted small">
-                  {providerName(agent.providerId) ?? <span className="error">no provider</span>} · {agent.model}
+                  {providerName(agent.providerId) ?? <span className="error">no provider</span>} · {agent.model} ·{' '}
+                  {ACCESS_LABEL[agent.toolAccess].toLowerCase()}
                 </span>
                 <div className="item-actions">
                   <button className="secondary small-btn" onClick={() => setEditing(agent)}>
@@ -89,7 +96,9 @@ function AgentForm({ agent, providers, onDone }: { agent?: Agent; providers: Pro
       description: agent?.description ?? '',
       systemPrompt: agent?.systemPrompt ?? '',
       providerId: provider?.id ?? null,
-      model: agent?.model ?? (provider ? (DEFAULT_MODEL[provider.kind] ?? '') : '')
+      model: agent?.model ?? (provider ? (DEFAULT_MODEL[provider.kind] ?? '') : ''),
+      toolAccess: agent?.toolAccess ?? 'write',
+      maxSteps: agent?.maxSteps ?? 25
     };
   });
   const [models, setModels] = useState<string[]>([]);
@@ -176,6 +185,29 @@ function AgentForm({ agent, providers, onDone }: { agent?: Agent; providers: Pro
           Description
           <input value={form.description} onChange={(e) => set('description', e.target.value)} placeholder="What this agent is for" />
         </label>
+        <label>
+          Project files
+          <select value={form.toolAccess} onChange={(e) => set('toolAccess', e.target.value as ToolAccess)}>
+            {(Object.keys(ACCESS_LABEL) as ToolAccess[]).map((access) => (
+              <option key={access} value={access}>
+                {ACCESS_LABEL[access]}
+              </option>
+            ))}
+          </select>
+          <span className="muted small">Changes wait for your approval unless the workspace applies them automatically.</span>
+        </label>
+        <label>
+          Max steps per reply
+          <input
+            type="number"
+            min={1}
+            max={200}
+            value={form.maxSteps}
+            disabled={form.toolAccess === 'none'}
+            onChange={(e) => set('maxSteps', e.target.valueAsNumber)}
+          />
+          <span className="muted small">Each step is one model call; at the limit the agent sums up and stops.</span>
+        </label>
       </div>
       <label>
         Instructions (system prompt)
@@ -188,7 +220,7 @@ function AgentForm({ agent, providers, onDone }: { agent?: Agent; providers: Pro
       </label>
       {error && <p className="error">{error}</p>}
       <div className="form-actions">
-        <button type="submit" disabled={busy || !form.name.trim() || !form.model.trim() || !form.providerId}>
+        <button type="submit" disabled={busy || !form.name.trim() || !form.model.trim() || !form.providerId || !Number.isInteger(form.maxSteps)}>
           {agent ? 'Save' : 'Create agent'}
         </button>
         <button type="button" className="secondary" onClick={onDone}>

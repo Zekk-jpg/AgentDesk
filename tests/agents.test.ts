@@ -9,6 +9,7 @@ import { createProvider, ProviderError, type ChatProvider, type ChatRequest, typ
 import { AgentRunner } from '../src/main/services/agentRunner';
 import { AgentService, parseMentions } from '../src/main/services/agentService';
 import { AppServices, UserError } from '../src/main/services/appServices';
+import { ChangeSetService } from '../src/main/services/changeSetService';
 import { RecordingEventSink } from '../src/main/services/events';
 import { ProviderService, providerSecretId, type SecretAccess } from '../src/main/services/providerService';
 
@@ -28,15 +29,30 @@ class MemorySecrets implements SecretAccess {
   }
 }
 
-type Script = (request: ChatRequest, call: number) => Promise<ChatResult>;
+type ScriptResult = Pick<ChatResult, 'stopReason'> & Partial<ChatResult>;
+type Script = (request: ChatRequest, call: number) => Promise<ScriptResult>;
 
-/** Answers with whatever the test's script does, recording every request. */
+/**
+ * Answers with whatever the test's script does, recording every request (with a copy of its
+ * messages as they were at the time). `text` defaults to what the script streamed.
+ */
 class FakeProvider implements ChatProvider {
   readonly requests: ChatRequest[] = [];
   constructor(public script: Script) {}
-  chat(request: ChatRequest) {
-    this.requests.push(request);
-    return this.script(request, this.requests.length);
+  async chat(request: ChatRequest): Promise<ChatResult> {
+    this.requests.push({ ...request, messages: structuredClone(request.messages) });
+    let streamed = '';
+    const result = await this.script(
+      {
+        ...request,
+        onText: (delta) => {
+          streamed += delta;
+          request.onText(delta);
+        }
+      },
+      this.requests.length
+    );
+    return { text: streamed, toolCalls: [], usage: null, ...result };
   }
   async listModels() {
     return ['fake-small', 'fake-large'];
@@ -69,6 +85,7 @@ let fake: FakeProvider;
 let providers: ProviderService;
 let agentService: AgentService;
 let runner: AgentRunner;
+let changeSets: ChangeSetService;
 let app: AppServices;
 let conversationId: string;
 
@@ -81,7 +98,8 @@ beforeEach(async () => {
   fake = new FakeProvider(reply('Hello', ' there'));
   providers = new ProviderService(db, secrets, events, () => fake);
   agentService = new AgentService(db, events);
-  runner = new AgentRunner(db, events, providers, { flushIntervalMs: 1 });
+  changeSets = new ChangeSetService(db, events);
+  runner = new AgentRunner(db, events, providers, changeSets, { flushIntervalMs: 1 });
   app = new AppServices(db, events, {
     afterUserMessage: (m) => runner.handleUserMessage(m),
     beforeConversationsRemoved: (ids) => runner.cancelConversations(ids)
@@ -207,7 +225,7 @@ describe('agent replies', () => {
     fake.script = (request) => {
       request.onText('Partial');
       return new Promise((resolve) => {
-        request.signal.addEventListener('abort', () => resolve({ stopReason: 'end', usage: null }));
+        request.signal.addEventListener('abort', () => resolve({ stopReason: 'end' }));
       });
     };
     app.sendUserMessage(conversationId, 'Go');
@@ -281,7 +299,7 @@ describe('agent replies', () => {
     const realFactory = new ProviderService(db, secrets, events, createProvider);
     const noKey = await realFactory.create({ kind: 'anthropic', name: 'No key' });
     const coder = await makeAgent('coder', { providerId: noKey.id });
-    runner = new AgentRunner(db, events, realFactory, { flushIntervalMs: 1 });
+    runner = new AgentRunner(db, events, realFactory, changeSets, { flushIntervalMs: 1 });
     agentService.addMember(conversationId, coder.id);
     const trigger = app.messages.create({ conversationId, authorKind: 'user', content: 'Hi' });
     runner.handleUserMessage(trigger);
@@ -303,9 +321,196 @@ describe('agent replies', () => {
     await runner.idle();
     expect(agentMessages()[0]!.status).toBe('streaming');
 
-    const next = new AgentRunner(db, events, providers);
+    const next = new AgentRunner(db, events, providers, changeSets);
     expect(next.recoverInterrupted()).toBe(1);
     expect(agentMessages()[0]).toMatchObject({ status: 'error', error: expect.stringContaining('Interrupted') });
+  });
+});
+
+describe('tool use', () => {
+  const toolCall = (id: string, name: string, input: unknown) => ({ id, name, input });
+  const readme = () => fs.readFileSync(path.join(tmp, 'README.md'), 'utf8');
+
+  beforeEach(() => {
+    fs.writeFileSync(path.join(tmp, 'README.md'), '# Title\n');
+  });
+
+  it('runs tools in a loop and keeps the changes pending for approval', async () => {
+    const coder = await makeAgent('coder');
+    agentService.addMember(conversationId, coder.id);
+    fake.script = async (request, n) => {
+      if (n === 1) {
+        request.onText('Reading.');
+        return { stopReason: 'tool_use', toolCalls: [toolCall('t1', 'read_file', { path: 'README.md' })], providerData: ['raw-1'] };
+      }
+      if (n === 2) {
+        return {
+          stopReason: 'tool_use',
+          toolCalls: [
+            toolCall('t2', 'edit_file', { path: 'README.md', old_text: 'Title', new_text: 'Better title' }),
+            toolCall('t3', 'read_file', { path: 'missing.md' })
+          ]
+        };
+      }
+      request.onText('Done: renamed the title.');
+      return { stopReason: 'end', usage: { inputTokens: 1, outputTokens: 1 } };
+    };
+    await say('Fix the title');
+
+    // Each request carries the previous turns, with the provider's raw data passed back.
+    expect(fake.requests).toHaveLength(3);
+    expect(fake.requests[0]!.tools!.map((t) => t.name)).toContain('edit_file');
+    expect(fake.requests[0]!.toolChoice).toBe('auto');
+    expect(fake.requests[1]!.messages.slice(1)).toEqual([
+      { role: 'assistant', content: 'Reading.', toolCalls: [toolCall('t1', 'read_file', { path: 'README.md' })], providerData: ['raw-1'] },
+      { role: 'tool', results: [{ callId: 't1', content: '# Title\n', isError: false }] }
+    ]);
+    expect((fake.requests[2]!.messages.at(-1) as { results: unknown }).results).toEqual([
+      { callId: 't2', content: 'Edited README.md (1 replacement).', isError: false },
+      { callId: 't3', content: '"missing.md" does not exist.', isError: true }
+    ]);
+
+    const [message] = agentMessages();
+    expect(message).toMatchObject({ status: 'complete', content: 'Reading.\n\nDone: renamed the title.', error: null });
+    expect(readme()).toBe('# Title\n'); // approval mode: nothing written yet
+    const set = changeSets.get(message!.changeSetId!);
+    expect(set).toMatchObject({ status: 'pending', agentName: 'coder' });
+    expect(set.files).toEqual([{ path: 'README.md', kind: 'modify', before: '# Title\n', after: '# Better title\n' }]);
+
+    const steps = runner.steps(message!.runId!);
+    expect(steps.map((s) => [s.iteration, s.name, s.target, s.status])).toEqual([
+      [1, 'read_file', 'README.md', 'ok'],
+      [2, 'edit_file', 'README.md', 'ok'],
+      [2, 'read_file', 'missing.md', 'error']
+    ]);
+    expect(events.events.filter((e) => e.type === 'run.step')).toHaveLength(6); // started + finished each
+  });
+
+  it('applies right away in auto mode', async () => {
+    app.updateWorkspace(app.workspaces.list()[0]!.id, { approvalMode: 'auto' });
+    const coder = await makeAgent('coder');
+    agentService.addMember(conversationId, coder.id);
+    fake.script = async (request, n) => {
+      if (n === 1) return { stopReason: 'tool_use', toolCalls: [toolCall('t1', 'write_file', { path: 'README.md', content: 'auto' })] };
+      request.onText('Written.');
+      return { stopReason: 'end' };
+    };
+    await say('Go');
+    expect(readme()).toBe('auto');
+    expect(changeSets.get(agentMessages()[0]!.changeSetId!).status).toBe('applied');
+    expect(fake.requests[0]!.system).toContain('applied to the project when you finish');
+  });
+
+  it('asks for a summary without tools when the step limit is reached', async () => {
+    const coder = await makeAgent('coder', { maxSteps: 2 });
+    agentService.addMember(conversationId, coder.id);
+    fake.script = async (request) => {
+      if (request.toolChoice === 'none') {
+        request.onText('Summary: I looked around.');
+        return { stopReason: 'end' };
+      }
+      return { stopReason: 'tool_use', toolCalls: [toolCall(`t${fake.requests.length}`, 'list_files', {})] };
+    };
+    await say('Explore forever');
+    expect(fake.requests.map((r) => r.toolChoice)).toEqual(['auto', 'auto', 'none']);
+    const lastTurn = fake.requests[2]!.messages.at(-1) as { role: string; note?: string };
+    expect(lastTurn).toMatchObject({ role: 'tool', note: expect.stringContaining('used all your steps') });
+    expect(agentMessages()[0]).toMatchObject({ status: 'complete', content: 'Summary: I looked around.' });
+  });
+
+  it('understands a tool call written as text', async () => {
+    const coder = await makeAgent('coder');
+    agentService.addMember(conversationId, coder.id);
+    fake.script = async (request, n) => {
+      if (n === 1) {
+        request.onText('{"name": "read_file", "arguments": {"path": "README.md"}}');
+        return { stopReason: 'end' };
+      }
+      request.onText('The title is "Title".');
+      return { stopReason: 'end' };
+    };
+    await say('What is the title?');
+    expect(fake.requests[1]!.messages.at(-1)).toEqual({ role: 'user', content: 'Result of read_file:\n# Title\n' });
+    // The JSON is not shown as part of the reply.
+    expect(agentMessages()[0]).toMatchObject({ status: 'complete', content: 'The title is "Title".' });
+  });
+
+  it('never runs a tool call cut off at the output limit', async () => {
+    const coder = await makeAgent('coder');
+    agentService.addMember(conversationId, coder.id);
+    fake.script = async () => ({ stopReason: 'max_tokens', toolCalls: [toolCall('t1', 'write_file', { path: 'README.md', content: 'trunc' })] });
+    await say('Write a lot');
+    expect(fake.requests).toHaveLength(1);
+    expect(readme()).toBe('# Title\n');
+    expect(agentMessages()[0]).toMatchObject({ status: 'error', error: expect.stringContaining('tool was not run'), changeSetId: null });
+  });
+
+  it('gives read-only agents no write tools and no agents without access any tools', async () => {
+    const reader = await makeAgent('reader', { toolAccess: 'read' });
+    const talker = await makeAgent('talker', { toolAccess: 'none' });
+    await say('@reader hi');
+    await say('@talker hi');
+    expect(fake.requests[0]!.tools!.map((t) => t.name)).toEqual(['list_files', 'read_file', 'search_files']);
+    expect(fake.requests[0]!.system).toContain('but not change files');
+    expect(fake.requests[1]!.tools).toBeUndefined();
+    expect(fake.requests[1]!.system).toContain("can't read or change the project's files");
+  });
+
+  it('keeps the changes of a stopped run for review', async () => {
+    const coder = await makeAgent('coder');
+    agentService.addMember(conversationId, coder.id);
+    fake.script = async (request, n) => {
+      if (n === 1) return { stopReason: 'tool_use', toolCalls: [toolCall('t1', 'write_file', { path: 'new.txt', content: 'x' })] };
+      return hangAfter('working')(request, n) as Promise<ScriptResult>;
+    };
+    app.sendUserMessage(conversationId, 'Go');
+    await vi.waitFor(() => expect(agentMessages()[0]!.content).toBe('working'));
+    runner.cancel(agentMessages()[0]!.runId!);
+    await runner.idle();
+    const message = agentMessages()[0]!;
+    expect(message.status).toBe('cancelled');
+    expect(changeSets.get(message.changeSetId!).files.map((f) => f.path)).toEqual(['new.txt']);
+  });
+
+  it('does not let a pending set be applied while an agent builds on it', async () => {
+    const coder = await makeAgent('coder');
+    agentService.addMember(conversationId, coder.id);
+    fake.script = async (request, n) => {
+      if (n === 1) return { stopReason: 'tool_use', toolCalls: [toolCall('t1', 'write_file', { path: 'a.txt', content: 'a' })] };
+      request.onText('ok');
+      return { stopReason: 'end' };
+    };
+    await say('first');
+    const setId = agentMessages()[0]!.changeSetId!;
+    fake.script = hangAfter('thinking');
+    app.sendUserMessage(conversationId, 'second');
+    expect(() => changeSets.apply(setId)).toThrow(/still working/);
+    expect(() => changeSets.reject(setId)).toThrow(/still working/);
+    runner.cancel(agentMessages()[1]!.runId!);
+    await runner.idle();
+    expect(changeSets.apply(setId)).toEqual({ ok: true });
+  });
+
+  it('lets replies in one conversation take turns, each seeing the changes before it', async () => {
+    const coder = await makeAgent('coder');
+    const reviewer = await makeAgent('reviewer');
+    fake.script = async (request) => {
+      const isCoder = request.system.includes('You are @coder');
+      const last = request.messages.at(-1)!;
+      if (isCoder && last.role === 'user') {
+        return { stopReason: 'tool_use', toolCalls: [toolCall('c1', 'write_file', { path: 'plan.md', content: 'step 1' })] };
+      }
+      if (!isCoder && last.role === 'user') {
+        return { stopReason: 'tool_use', toolCalls: [toolCall('r1', 'read_file', { path: 'plan.md' })] };
+      }
+      request.onText(isCoder ? 'wrote plan' : 'read plan');
+      return { stopReason: 'end' };
+    };
+    await say('@coder @reviewer go');
+    const reviewerRequest = fake.requests.findLast((r) => r.system.includes('You are @reviewer'))!;
+    expect((reviewerRequest.messages.at(-1) as { results: { content: string }[] }).results[0]!.content).toBe('step 1');
+    const [first, second] = agentMessages();
+    expect(first!.changeSetId).toBe(second!.changeSetId); // one pending set per conversation
   });
 });
 
@@ -316,6 +521,12 @@ describe('agent settings', () => {
     await expect(makeAgent('2fast')).rejects.toThrow(UserError);
     await expect(makeAgent('has space')).rejects.toThrow(UserError);
     expect((await makeAgent('@qa-bot')).name).toBe('qa-bot');
+  });
+
+  it('defaults to full file access and checks the step limit', async () => {
+    expect(await makeAgent('coder')).toMatchObject({ toolAccess: 'write', maxSteps: 25 });
+    await expect(makeAgent('bad', { maxSteps: 0 })).rejects.toThrow(/Max steps/);
+    await expect(makeAgent('bad2', { maxSteps: 2.5 })).rejects.toThrow(/Max steps/);
   });
 
   it('leaves an agent without a provider when its provider is removed', async () => {

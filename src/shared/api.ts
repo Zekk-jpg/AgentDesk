@@ -5,7 +5,21 @@
  * through `window.agentDesk`, which the preload script builds from these channels.
  * This file must stay free of runtime dependencies: the sandboxed preload bundles it.
  */
-import type { Agent, AppEvent, ApprovalMode, Conversation, Message, Provider, ProviderKind, Workspace } from './domain';
+import type {
+  Agent,
+  AppEvent,
+  ApplyResult,
+  ApprovalMode,
+  ChangeSet,
+  ChangeSetDetail,
+  Conversation,
+  Message,
+  Provider,
+  ProviderKind,
+  ToolAccess,
+  ToolStep,
+  Workspace
+} from './domain';
 
 export interface AppInfo {
   name: string;
@@ -35,6 +49,8 @@ export interface AgentInput {
   systemPrompt: string;
   providerId: string | null;
   model: string;
+  toolAccess?: ToolAccess;
+  maxSteps?: number;
 }
 
 export interface AgentDeskApi {
@@ -89,6 +105,19 @@ export interface AgentDeskApi {
   runs: {
     /** Stops an agent's reply; what it wrote so far is kept. */
     cancel(runId: string): Promise<void>;
+    /** The tool calls a reply made, in order. */
+    steps(runId: string): Promise<ToolStep[]>;
+  };
+  /**
+   * Agents' file changes. Pending sets are not on disk yet; applying checks that the files
+   * are still as the agent saw them, and returns conflicts instead of overwriting.
+   */
+  changeSets: {
+    list(workspaceId: string): Promise<ChangeSet[]>;
+    get(id: string): Promise<ChangeSetDetail>;
+    apply(id: string, options?: { force?: boolean }): Promise<ApplyResult>;
+    reject(id: string): Promise<void>;
+    revert(id: string, options?: { force?: boolean }): Promise<ApplyResult>;
   };
   /** Subscribes to events pushed by the main process; returns an unsubscribe function. */
   onEvent(listener: (event: AppEvent) => void): () => void;
@@ -120,7 +149,13 @@ export const IpcChannel = {
   agentsMembers: 'agents:members',
   agentsAddMember: 'agents:add-member',
   agentsRemoveMember: 'agents:remove-member',
-  runsCancel: 'runs:cancel'
+  runsCancel: 'runs:cancel',
+  runsSteps: 'runs:steps',
+  changeSetsList: 'change-sets:list',
+  changeSetsGet: 'change-sets:get',
+  changeSetsApply: 'change-sets:apply',
+  changeSetsReject: 'change-sets:reject',
+  changeSetsRevert: 'change-sets:revert'
 } as const;
 
 export type IpcChannel = (typeof IpcChannel)[keyof typeof IpcChannel];

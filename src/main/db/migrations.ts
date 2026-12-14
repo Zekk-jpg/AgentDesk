@@ -124,6 +124,59 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE messages_v3 RENAME TO messages;
       CREATE INDEX idx_messages_conversation ON messages(conversation_id);
     `
+  },
+  {
+    id: 4,
+    name: 'tools_and_change_sets',
+    sql: `
+      ALTER TABLE agents ADD COLUMN tool_access TEXT NOT NULL DEFAULT 'write'
+        CHECK (tool_access IN ('none', 'read', 'write'));
+      ALTER TABLE agents ADD COLUMN max_steps INTEGER NOT NULL DEFAULT 25;
+
+      CREATE TABLE change_sets (
+        id              TEXT PRIMARY KEY,
+        workspace_id    TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        conversation_id TEXT REFERENCES conversations(id) ON DELETE SET NULL,
+        agent_id        TEXT,
+        agent_name      TEXT,
+        status          TEXT NOT NULL CHECK (status IN ('pending', 'applied', 'rejected', 'reverted')),
+        note            TEXT,
+        created_at      TEXT NOT NULL,
+        updated_at      TEXT NOT NULL,
+        resolved_at     TEXT
+      );
+      CREATE INDEX idx_change_sets_workspace ON change_sets(workspace_id);
+      CREATE INDEX idx_change_sets_conversation ON change_sets(conversation_id);
+
+      -- before/after are the whole file text (NULL = the file does not exist). base_hash is the
+      -- SHA-256 of the file as the agent first saw it; applied_hash of what apply wrote.
+      CREATE TABLE file_changes (
+        id             TEXT PRIMARY KEY,
+        change_set_id  TEXT NOT NULL REFERENCES change_sets(id) ON DELETE CASCADE,
+        path           TEXT NOT NULL,
+        before_content TEXT,
+        after_content  TEXT,
+        base_hash      TEXT,
+        applied_hash   TEXT,
+        UNIQUE (change_set_id, path)
+      );
+
+      ALTER TABLE agent_runs ADD COLUMN change_set_id TEXT REFERENCES change_sets(id) ON DELETE SET NULL;
+
+      CREATE TABLE tool_calls (
+        id          TEXT PRIMARY KEY,
+        run_id      TEXT NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
+        iteration   INTEGER NOT NULL,
+        name        TEXT NOT NULL,
+        target      TEXT NOT NULL,
+        input_json  TEXT NOT NULL,
+        status      TEXT NOT NULL CHECK (status IN ('running', 'ok', 'error')),
+        detail      TEXT,
+        started_at  TEXT NOT NULL,
+        duration_ms INTEGER
+      );
+      CREATE INDEX idx_tool_calls_run ON tool_calls(run_id);
+    `
   }
 ];
 

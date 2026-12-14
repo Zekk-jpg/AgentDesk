@@ -1,4 +1,4 @@
-import type { Agent } from '../../shared/domain';
+import type { Agent, ToolAccess } from '../../shared/domain';
 import { runNamed, type Db } from '../db/sqlite';
 import { newId, nowIso } from '../db/util';
 
@@ -9,6 +9,8 @@ interface AgentRow {
   system_prompt: string;
   provider_id: string | null;
   model: string;
+  tool_access: ToolAccess;
+  max_steps: number;
   created_at: string;
   updated_at: string;
 }
@@ -20,11 +22,13 @@ const toAgent = (row: AgentRow): Agent => ({
   systemPrompt: row.system_prompt,
   providerId: row.provider_id,
   model: row.model,
+  toolAccess: row.tool_access,
+  maxSteps: row.max_steps,
   createdAt: row.created_at,
   updatedAt: row.updated_at
 });
 
-export type AgentFields = Pick<Agent, 'name' | 'description' | 'systemPrompt' | 'providerId' | 'model'>;
+export type AgentFields = Pick<Agent, 'name' | 'description' | 'systemPrompt' | 'providerId' | 'model' | 'toolAccess' | 'maxSteps'>;
 
 export class AgentRepository {
   constructor(private readonly db: Db) {}
@@ -52,8 +56,8 @@ export class AgentRepository {
     const agent: Agent = { id: newId(), ...fields, createdAt: now, updatedAt: now };
     runNamed(
       this.db,
-      `INSERT INTO agents (id, name, description, system_prompt, provider_id, model, created_at, updated_at)
-       VALUES (@id, @name, @description, @systemPrompt, @providerId, @model, @createdAt, @updatedAt)`,
+      `INSERT INTO agents (id, name, description, system_prompt, provider_id, model, tool_access, max_steps, created_at, updated_at)
+       VALUES (@id, @name, @description, @systemPrompt, @providerId, @model, @toolAccess, @maxSteps, @createdAt, @updatedAt)`,
       agent
     );
     return agent;
@@ -66,7 +70,8 @@ export class AgentRepository {
     runNamed(
       this.db,
       `UPDATE agents SET name = @name, description = @description, system_prompt = @systemPrompt,
-         provider_id = @providerId, model = @model, updated_at = @updatedAt WHERE id = @id`,
+         provider_id = @providerId, model = @model, tool_access = @toolAccess, max_steps = @maxSteps,
+         updated_at = @updatedAt WHERE id = @id`,
       next
     );
     return next;

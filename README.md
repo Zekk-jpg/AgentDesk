@@ -40,14 +40,18 @@ src/
   shared/
     api.ts             IPC contract shared by main, preload and renderer
     domain.ts          domain types and the main→renderer event types
+    diff.ts            line diff used by the review panel
   main/                main process (Node + Electron APIs)
     index.ts           app lifecycle, window, security settings, event broadcast
     ipc.ts             IPC handlers: zod-validated, rejects untrusted frames
     db/                SQLite (node:sqlite) + migrations
     repositories/      one class per table group, plain SQL
     providers/         model adapters: Anthropic SDK, OpenAI SDK (OpenAI, OpenRouter, local servers)
+    agent/tools.ts     the agent's file tools (zod schemas, results the model can act on)
+    workspace/         path sandbox + a run's view of the files (changes kept off disk)
     services/          application logic (no Electron imports, unit-tested): workspaces,
-                       providers, agents, and the agent runner (routing, streaming, cancel)
+                       providers, agents, the agent runner (routing, tool loop, streaming,
+                       cancel) and change sets (apply / reject / revert, conflicts)
     secrets/           OS-encrypted secret store (Electron safeStorage)
   preload/index.ts     sandboxed bridge: exposes window.agentDesk
   renderer/            React UI (no Node access); data via TanStack Query + events

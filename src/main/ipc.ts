@@ -5,6 +5,7 @@ import { ProviderError } from './providers';
 import type { AgentRunner } from './services/agentRunner';
 import type { AgentService } from './services/agentService';
 import type { AppServices } from './services/appServices';
+import type { ChangeSetService } from './services/changeSetService';
 import { UserError } from './services/errors';
 import type { ProviderService } from './services/providerService';
 
@@ -14,6 +15,7 @@ export interface IpcDeps {
   providers: ProviderService;
   agents: AgentService;
   runner: AgentRunner;
+  changeSets: ChangeSetService;
   /** Whether a frame URL belongs to our own renderer (not a remote or injected page). */
   isTrustedUrl(url: string): boolean;
 }
@@ -29,9 +31,12 @@ const agentFields = z
     description: z.string().max(2000),
     systemPrompt: z.string().max(60_000),
     providerId: id.nullable(),
-    model: z.string().max(500)
+    model: z.string().max(500),
+    toolAccess: z.enum(['none', 'read', 'write']).optional(),
+    maxSteps: z.number().int().min(1).max(1000).optional()
   })
   .strict();
+const forceOption = z.object({ force: z.boolean().optional() }).strict().optional();
 
 /**
  * Registers a handler whose arguments are validated by `schema` (a tuple) before `fn` runs.
@@ -63,7 +68,7 @@ function makeHandle(deps: IpcDeps) {
 
 export function registerIpc(deps: IpcDeps): void {
   const handle = makeHandle(deps);
-  const { services, providers, agents, runner } = deps;
+  const { services, providers, agents, runner, changeSets } = deps;
 
   handle(IpcChannel.appInfo, z.tuple([]), (): AppInfo => ({
     name: app.getName(),
@@ -164,4 +169,12 @@ export function registerIpc(deps: IpcDeps): void {
   handle(IpcChannel.runsCancel, z.tuple([id]), ([runId]) => {
     runner.cancel(runId);
   });
+  handle(IpcChannel.runsSteps, z.tuple([id]), ([runId]) => runner.steps(runId));
+
+  // ---- change sets ----
+  handle(IpcChannel.changeSetsList, z.tuple([id]), ([workspaceId]) => changeSets.list(workspaceId));
+  handle(IpcChannel.changeSetsGet, z.tuple([id]), ([changeSetId]) => changeSets.get(changeSetId));
+  handle(IpcChannel.changeSetsApply, z.tuple([id, forceOption]), ([changeSetId, options]) => changeSets.apply(changeSetId, options));
+  handle(IpcChannel.changeSetsReject, z.tuple([id]), ([changeSetId]) => changeSets.reject(changeSetId));
+  handle(IpcChannel.changeSetsRevert, z.tuple([id, forceOption]), ([changeSetId, options]) => changeSets.revert(changeSetId, options));
 }

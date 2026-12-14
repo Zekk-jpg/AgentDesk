@@ -61,7 +61,84 @@ function anthropicStream(model: string, stopReason: string): string {
   return events.map((e) => `event: ${(e as { type: string }).type}\ndata: ${JSON.stringify(e)}\n\n`).join('');
 }
 
+const sseEvents = (events: object[]) =>
+  events.map((e) => `event: ${(e as { type: string }).type}\ndata: ${JSON.stringify(e)}\n\n`).join('');
+
+/** A reply that says a little, then calls read_file with input streamed in two pieces. */
+function anthropicToolStream(model: string): string {
+  return sseEvents([
+    {
+      type: 'message_start',
+      message: { id: 'msg_2', type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 30, output_tokens: 1 } }
+    },
+    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Let me look.' } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'toolu_1', name: 'read_file', input: {} } },
+    { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{"path": "src/' } },
+    { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: 'app.ts"}' } },
+    { type: 'content_block_stop', index: 1 },
+    { type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 20 } },
+    { type: 'message_stop' }
+  ]);
+}
+
+const readFileTool = {
+  name: 'read_file',
+  description: 'Read a file.',
+  inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] }
+};
+
 describe('Anthropic adapter', () => {
+  it('sends tools and returns the tool calls with the raw content to replay', async () => {
+    const { fetchFn, calls } = fakeFetch(() => sse(anthropicToolStream('claude-haiku-4-5')));
+    const provider = createProvider({ kind: 'anthropic', baseUrl: null, apiKey: 'k', fetch: fetchFn });
+    const result = await provider.chat({ ...request('claude-haiku-4-5'), tools: [readFileTool], toolChoice: 'auto' });
+
+    expect(result).toMatchObject({
+      stopReason: 'tool_use',
+      text: 'Let me look.',
+      toolCalls: [{ id: 'toolu_1', name: 'read_file', input: { path: 'src/app.ts' } }]
+    });
+    expect(calls[0]!.body).toMatchObject({
+      tools: [{ name: 'read_file', description: 'Read a file.', input_schema: readFileTool.inputSchema, eager_input_streaming: true }]
+    });
+    // 'auto' is the API default; it is not sent (some models reject forced choices anyway).
+    expect(calls[0]!.body).not.toHaveProperty('tool_choice');
+
+    // The next request replays the assistant turn unchanged and answers with tool_result blocks.
+    await provider.chat({
+      ...request('claude-haiku-4-5'),
+      tools: [readFileTool],
+      toolChoice: 'none',
+      messages: [
+        { role: 'user', content: 'Hi' },
+        { role: 'assistant', content: result.text, toolCalls: result.toolCalls, providerData: result.providerData },
+        { role: 'tool', results: [{ callId: 'toolu_1', content: 'No such file', isError: true }], note: 'Wrap up now.' }
+      ]
+    });
+    expect(calls[1]!.body).toMatchObject({
+      tool_choice: { type: 'none' },
+      messages: [
+        { role: 'user', content: 'Hi' },
+        {
+          role: 'assistant',
+          content: [
+            { type: 'text', text: 'Let me look.' },
+            { type: 'tool_use', id: 'toolu_1', name: 'read_file', input: { path: 'src/app.ts' } }
+          ]
+        },
+        {
+          role: 'user',
+          content: [
+            { type: 'tool_result', tool_use_id: 'toolu_1', content: 'No such file', is_error: true },
+            { type: 'text', text: 'Wrap up now.' }
+          ]
+        }
+      ]
+    });
+  });
+
   it('streams text and reports usage', async () => {
     const { fetchFn, calls } = fakeFetch(() => sse(anthropicStream('claude-haiku-4-5', 'end_turn')));
     const provider = createProvider({ kind: 'anthropic', baseUrl: null, apiKey: 'sk-ant-test', fetch: fetchFn });
@@ -69,7 +146,7 @@ describe('Anthropic adapter', () => {
     const result = await provider.chat(request('claude-haiku-4-5', (t) => chunks.push(t)));
 
     expect(chunks.join('')).toBe('Hello world');
-    expect(result).toEqual({ stopReason: 'end', usage: { inputTokens: 15, outputTokens: 7 } });
+    expect(result).toMatchObject({ stopReason: 'end', toolCalls: [], usage: { inputTokens: 15, outputTokens: 7 } });
     const [call] = calls;
     expect(call!.url).toBe('https://api.anthropic.com/v1/messages');
     // SDK 1.x (API version 2026-10-21) sends the API key as a bearer token.
@@ -153,7 +230,7 @@ describe('OpenAI-compatible adapter', () => {
     const result = await provider.chat(request('llama3', (t) => chunks.push(t)));
 
     expect(chunks.join('')).toBe('Hi there');
-    expect(result).toEqual({ stopReason: 'end', usage: { inputTokens: 20, outputTokens: 3 } });
+    expect(result).toMatchObject({ stopReason: 'end', text: 'Hi there', toolCalls: [], usage: { inputTokens: 20, outputTokens: 3 } });
     expect(calls[0]!.url).toBe('http://localhost:11434/v1/chat/completions');
     expect(calls[0]!.body).toMatchObject({
       model: 'llama3',
@@ -172,6 +249,65 @@ describe('OpenAI-compatible adapter', () => {
     const provider = createProvider({ kind: 'openai-compatible', baseUrl: 'http://localhost:1/v1', apiKey: null, fetch: fetchFn });
     const run = provider.chat({ ...request('llama3', () => controller.abort()), signal: controller.signal });
     await expect(run).rejects.toThrow();
+  });
+
+  it('collects streamed tool calls and sends tool results back as tool messages', async () => {
+    const toolStream =
+      [
+        chunk({ role: 'assistant', content: null, tool_calls: [{ index: 0, id: 'call_a', type: 'function', function: { name: 'read_file', arguments: '' } }] }),
+        chunk({ tool_calls: [{ index: 0, function: { arguments: '{"path":' } }] }),
+        chunk({ tool_calls: [{ index: 0, function: { arguments: '"README.md"}' } }] }),
+        chunk({ tool_calls: [{ index: 1, id: 'call_b', type: 'function', function: { name: 'list_files', arguments: 'not json' } }] }),
+        chunk({}, 'tool_calls')
+      ]
+        .map((c) => `data: ${JSON.stringify(c)}\n\n`)
+        .join('') + 'data: [DONE]\n\n';
+    const { fetchFn, calls } = fakeFetch(() => sse(toolStream));
+    const provider = createProvider({ kind: 'openai-compatible', baseUrl: 'http://localhost:11434/v1', apiKey: null, fetch: fetchFn });
+    const result = await provider.chat({ ...request('llama3'), tools: [readFileTool] });
+
+    expect(result.stopReason).toBe('tool_use');
+    expect(result.toolCalls).toEqual([
+      { id: 'call_a', name: 'read_file', input: { path: 'README.md' } },
+      // Broken JSON is passed on so validation can tell the model.
+      { id: 'call_b', name: 'list_files', input: { __invalid_json: 'not json' } }
+    ]);
+    expect(calls[0]!.body).toMatchObject({
+      tools: [{ type: 'function', function: { name: 'read_file', description: 'Read a file.', parameters: readFileTool.inputSchema } }]
+    });
+
+    await provider.chat({
+      ...request('llama3'),
+      tools: [readFileTool],
+      messages: [
+        { role: 'user', content: 'Hi' },
+        { role: 'assistant', content: '', toolCalls: result.toolCalls, providerData: result.providerData },
+        {
+          role: 'tool',
+          results: [
+            { callId: 'call_a', content: '# Readme', isError: false },
+            { callId: 'call_b', content: 'Invalid input', isError: true }
+          ],
+          note: 'Wrap up now.'
+        }
+      ]
+    });
+    expect(calls[1]!.body).toMatchObject({
+      messages: [
+        { role: 'system', content: 'Be brief.' },
+        { role: 'user', content: 'Hi' },
+        {
+          role: 'assistant',
+          content: null,
+          tool_calls: [
+            { id: 'call_a', type: 'function', function: { name: 'read_file', arguments: '{"path":"README.md"}' } },
+            { id: 'call_b', type: 'function', function: { name: 'list_files', arguments: 'not json' } }
+          ]
+        },
+        { role: 'tool', tool_call_id: 'call_a', content: '# Readme' },
+        { role: 'tool', tool_call_id: 'call_b', content: 'Error: Invalid input\n\nWrap up now.' }
+      ]
+    });
   });
 
   it('sends the key as a bearer token to OpenAI', async () => {

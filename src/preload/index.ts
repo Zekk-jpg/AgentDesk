@@ -44,7 +44,15 @@ const api: AgentDeskApi = {
     removeMember: (conversationId, agentId) => invoke(IpcChannel.agentsRemoveMember, conversationId, agentId)
   },
   runs: {
-    cancel: (runId) => invoke(IpcChannel.runsCancel, runId)
+    cancel: (runId) => invoke(IpcChannel.runsCancel, runId),
+    steps: (runId) => invoke(IpcChannel.runsSteps, runId)
+  },
+  changeSets: {
+    list: (workspaceId) => invoke(IpcChannel.changeSetsList, workspaceId),
+    get: (id) => invoke(IpcChannel.changeSetsGet, id),
+    apply: (id, options) => invoke(IpcChannel.changeSetsApply, id, options),
+    reject: (id) => invoke(IpcChannel.changeSetsReject, id),
+    revert: (id, options) => invoke(IpcChannel.changeSetsRevert, id, options)
   },
   onEvent: (listener) => {
     // Hand the page only the payload, never the IpcRendererEvent (which exposes `sender`).

@@ -69,7 +69,7 @@ change-set updates). Every IPC input is validated with zod in the main process.
 ## Agent tools (v1)
 
 - Read: `list_files`, `read_file`, `search_files`
-- Write (into the overlay): `write_file`, `edit_file`, `delete_path`, `create_directory`
+- Write (into the overlay): `write_file` (creates folders as needed), `edit_file`, `delete_file`
 - Tasks: `create_task`, `update_task`
 - Later: `run_command`, with per-command approval
 
@@ -79,11 +79,12 @@ Three columns: workspaces and conversations on the left; the chat in the middle 
 code highlighting, live agent status such as `[12/60] edit_file(...)`); a right panel with
 change sets (diff view + approve/reject), tasks and agent details.
 
-Libraries: `react-markdown` + `shiki`, Monaco diff editor, TanStack Query.
+Libraries: `react-markdown` + `shiki`, TanStack Query. Diffs use a small built-in line diff
+(`src/shared/diff.ts`) rather than Monaco, which is heavy and needs CSP exceptions.
 
 ## Phases
 
-Each phase ends with something that runs, with tests. Done: phases 1 and 2.
+Each phase ends with something that runs, with tests. Done: phases 1, 2 and 3.
 
 1. **Foundation and CI:** workspaces (pick a folder), conversations, human-only messages,
    three-column layout, main→renderer events; GitHub Actions running typecheck, tests and a
@@ -97,6 +98,19 @@ Each phase ends with something that runs, with tests. Done: phases 1 and 2.
    - Anthropic models that support it use server-side refusal fallbacks.
 3. **Tools and change sets:** the agent loop, read/write tools, diff view,
    approve/reject/revert, conflict detection.
+   - Each agent has a file access level (none / read / read and change) and a step limit
+     (model calls per reply, default 25). At the limit the agent is asked, without tools, to
+     summarize what it did.
+   - A conversation has at most one pending change set; each run starts from it and adds to
+     it, so follow-up requests ("also fix X") extend the same review. Runs in a conversation
+     take turns, and the pending set can't be applied or rejected while one is working.
+   - A stopped or failed run's changes are still kept for review.
+   - Tool inputs are validated with zod; bad input, unknown tools and sandbox violations come
+     back to the model as error results. A tool call cut off at the output limit is never run.
+     Anthropic tools use eager input streaming; replies are replayed to the API unchanged.
+   - Apply checks every file's hash first and writes all files or none (temp file + rename,
+     with rollback). Revert checks that the files are still as applied. Both can be forced
+     after a confirmation.
 4. **Multiple agents and tasks:** several agents per conversation, agent-to-agent mentions,
    task board.
 5. **Local models and context:** starting vLLM/Ollama, conversation summaries, image

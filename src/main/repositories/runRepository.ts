@@ -40,6 +40,10 @@ export class RunRepository {
     );
   }
 
+  setChangeSet(runId: string, changeSetId: string | null): void {
+    this.db.prepare('UPDATE agent_runs SET change_set_id = ? WHERE id = ?').run(changeSetId, runId);
+  }
+
   /**
    * Marks runs left 'running' by a previous session (the app quit or crashed mid-reply) and
    * their messages as failed, so no conversation stays stuck on a reply that will never come.
@@ -49,6 +53,7 @@ export class RunRepository {
     this.db
       .prepare(`UPDATE messages SET status = 'error', error = ? WHERE status = 'streaming'`)
       .run(reason);
+    this.db.prepare(`UPDATE tool_calls SET status = 'error', detail = ? WHERE status = 'running'`).run(reason);
     const result = this.db
       .prepare(`UPDATE agent_runs SET status = 'error', error = ?, finished_at = ? WHERE status = 'running'`)
       .run(reason, now);

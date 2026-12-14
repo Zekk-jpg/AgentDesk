@@ -1,7 +1,24 @@
 import OpenAI from 'openai';
-import { ProviderError, type ChatProvider, type ChatRequest, type ChatResult, type StopReason } from './types';
+import {
+  ProviderError,
+  type ChatMessage,
+  type ChatProvider,
+  type ChatRequest,
+  type ChatResult,
+  type StopReason,
+  type ToolCall
+} from './types';
 
 export const OPENAI_BASE_URL = 'https://api.openai.com/v1';
+
+type Param = OpenAI.Chat.Completions.ChatCompletionMessageParam;
+
+/** A tool call as streamed: arguments arrive as JSON text in pieces. */
+interface PartialCall {
+  id: string;
+  name: string;
+  arguments: string;
+}
 
 /**
  * OpenAI's chat completions API, which OpenAI, OpenRouter, vLLM, Ollama, LM Studio and many
@@ -30,25 +47,58 @@ export class OpenAICompatibleProvider implements ChatProvider {
           model: request.model,
           messages: [
             ...(request.system ? [{ role: 'system' as const, content: request.system }] : []),
-            ...request.messages
+            ...toOpenAIMessages(request.messages)
           ],
+          ...(request.tools?.length && {
+            tools: request.tools.map((t) => ({
+              type: 'function' as const,
+              function: { name: t.name, description: t.description, parameters: t.inputSchema }
+            })),
+            ...(request.toolChoice === 'none' && { tool_choice: 'none' as const })
+          }),
           stream: true,
           stream_options: { include_usage: true }
         },
         { signal: request.signal }
       );
+      let text = '';
       let finish: string | null = null;
       let usage: ChatResult['usage'] = null;
+      const calls: PartialCall[] = [];
       for await (const chunk of stream) {
         const choice = chunk.choices[0];
-        const text = choice?.delta?.content;
-        if (text) request.onText(text);
+        const delta = choice?.delta;
+        if (delta?.content) {
+          text += delta.content;
+          request.onText(delta.content);
+        }
+        for (const part of delta?.tool_calls ?? []) {
+          const call = (calls[part.index] ??= { id: '', name: '', arguments: '' });
+          if (part.id) call.id = part.id;
+          if (part.function?.name) call.name += part.function.name;
+          if (part.function?.arguments) call.arguments += part.function.arguments;
+        }
         if (choice?.finish_reason) finish = choice.finish_reason;
         if (chunk.usage) usage = { inputTokens: chunk.usage.prompt_tokens, outputTokens: chunk.usage.completion_tokens };
       }
       // The stream ends without an error when aborted; don't report that as a finished reply.
       request.signal.throwIfAborted();
-      return { stopReason: mapFinishReason(finish), usage };
+      const finished = calls.filter(Boolean);
+      const toolCalls: ToolCall[] = finished.map((c, i) => ({
+        id: c.id || `call_${i}`,
+        name: c.name,
+        input: parseArguments(c.arguments)
+      }));
+      return {
+        stopReason: toolCalls.length && finish !== 'length' ? 'tool_use' : mapFinishReason(finish),
+        text,
+        toolCalls,
+        usage,
+        // Sent back as-is so the server sees exactly the calls it made.
+        providerData: finished.length
+          ? finished.map((c, i) => ({ id: c.id || `call_${i}`, type: 'function', function: { name: c.name, arguments: c.arguments || '{}' } }))
+          : undefined
+      };
     } catch (error) {
       throw this.toProviderError(error, request.signal);
     }
@@ -76,10 +126,48 @@ export class OpenAICompatibleProvider implements ChatProvider {
   }
 }
 
+/** Arguments that aren't valid JSON are passed on as-is, so validation can report them. */
+function parseArguments(text: string): unknown {
+  if (!text.trim()) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { __invalid_json: text };
+  }
+}
+
+function toOpenAIMessages(messages: ChatMessage[]): Param[] {
+  const out: Param[] = [];
+  for (const m of messages) {
+    if (m.role === 'user') {
+      out.push({ role: 'user', content: m.content });
+    } else if (m.role === 'assistant') {
+      const toolCalls =
+        (m.providerData as OpenAI.Chat.Completions.ChatCompletionMessageToolCall[] | undefined) ??
+        m.toolCalls?.map((c) => ({ id: c.id, type: 'function' as const, function: { name: c.name, arguments: JSON.stringify(c.input ?? {}) } }));
+      out.push({
+        role: 'assistant',
+        content: m.content || (toolCalls?.length ? null : '(no reply)'),
+        ...(toolCalls?.length && { tool_calls: toolCalls })
+      });
+    } else {
+      // A note goes into the last result: some servers reject a user message right after tool messages.
+      m.results.forEach((r, i) => {
+        const text = r.isError ? `Error: ${r.content}` : r.content;
+        const note = m.note && i === m.results.length - 1 ? `\n\n${m.note}` : '';
+        out.push({ role: 'tool', tool_call_id: r.callId, content: text + note });
+      });
+    }
+  }
+  return out;
+}
+
 function mapFinishReason(reason: string | null): StopReason {
   switch (reason) {
     case 'stop':
       return 'end';
+    case 'tool_calls':
+      return 'tool_use';
     case 'length':
       return 'max_tokens';
     case 'content_filter':

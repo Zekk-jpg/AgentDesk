@@ -7,7 +7,7 @@ import {
   type QueryClient
 } from '@tanstack/react-query';
 import type { MessagePage } from '../../shared/api';
-import type { Agent, AppEvent, Conversation, Message, Workspace } from '../../shared/domain';
+import type { Agent, AppEvent, Conversation, Message, ToolStep, Workspace } from '../../shared/domain';
 
 const api = () => window.agentDesk;
 
@@ -17,7 +17,10 @@ export const keys = {
   messages: (conversationId: string) => ['messages', conversationId] as const,
   providers: ['providers'] as const,
   agents: ['agents'] as const,
-  members: (conversationId: string) => ['members', conversationId] as const
+  members: (conversationId: string) => ['members', conversationId] as const,
+  changeSets: (workspaceId: string) => ['change-sets', workspaceId] as const,
+  changeSet: (id: string) => ['change-set', id] as const,
+  steps: (runId: string) => ['steps', runId] as const
 };
 
 const PAGE_SIZE = 100;
@@ -38,6 +41,18 @@ export const useAgents = () => useQuery({ queryKey: keys.agents, queryFn: () => 
 /** Agents in a conversation. */
 export const useMembers = (conversationId: string) =>
   useQuery({ queryKey: keys.members(conversationId), queryFn: () => api().agents.members(conversationId) });
+
+/** A workspace's change sets, newest first (summaries without file contents). */
+export const useChangeSets = (workspaceId: string) =>
+  useQuery({ queryKey: keys.changeSets(workspaceId), queryFn: () => api().changeSets.list(workspaceId) });
+
+/** One change set with the full text of each file, for the diff. */
+export const useChangeSet = (id: string | null) =>
+  useQuery({ queryKey: keys.changeSet(id ?? ''), queryFn: () => api().changeSets.get(id!), enabled: id !== null });
+
+/** The tool calls of one reply; kept current by run.step events. */
+export const useRunSteps = (runId: string | null) =>
+  useQuery({ queryKey: keys.steps(runId ?? ''), queryFn: () => api().runs.steps(runId!), enabled: runId !== null });
 
 /** Pages are newest-first: pages[0] holds the latest messages, later pages go back in time. */
 export const useMessages = (conversationId: string) =>
@@ -104,6 +119,17 @@ function applyEvent(client: QueryClient, event: AppEvent): void {
       break;
     case 'conversation.agents.changed':
       void client.invalidateQueries({ queryKey: keys.members(event.conversationId) });
+      break;
+    case 'run.step':
+      client.setQueryData<ToolStep[]>(keys.steps(event.step.runId), (list = []) =>
+        list.some((s) => s.id === event.step.id)
+          ? list.map((s) => (s.id === event.step.id ? event.step : s))
+          : [...list, event.step]
+      );
+      break;
+    case 'change_set.changed':
+      void client.invalidateQueries({ queryKey: keys.changeSets(event.workspaceId) });
+      void client.invalidateQueries({ queryKey: keys.changeSet(event.changeSetId) });
       break;
     case 'providers.changed':
       void client.invalidateQueries({ queryKey: keys.providers });

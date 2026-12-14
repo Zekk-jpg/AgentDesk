@@ -10,6 +10,8 @@ export const AGENT_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/;
 const MAX_DESCRIPTION = 500;
 const MAX_SYSTEM_PROMPT = 50_000;
 const MAX_MODEL = 200;
+export const MAX_STEPS = 200;
+export const DEFAULT_MAX_STEPS = 25;
 
 /** `@name` mentions in a message, without duplicates (case-insensitive), in order. */
 export function parseMentions(text: string): string[] {
@@ -69,6 +71,16 @@ export class AgentService {
       if (model.length > MAX_MODEL) throw new UserError('The model name is too long.');
       out.model = model;
     }
+    if (fields.toolAccess !== undefined) {
+      if (!['none', 'read', 'write'].includes(fields.toolAccess)) throw new UserError('Unknown file access level.');
+      out.toolAccess = fields.toolAccess;
+    }
+    if (fields.maxSteps !== undefined) {
+      if (!Number.isInteger(fields.maxSteps) || fields.maxSteps < 1 || fields.maxSteps > MAX_STEPS) {
+        throw new UserError(`Max steps must be a whole number from 1 to ${MAX_STEPS}.`);
+      }
+      out.maxSteps = fields.maxSteps;
+    }
     return out;
   }
 
@@ -76,7 +88,8 @@ export class AgentService {
     return this.agents.list();
   }
 
-  create(fields: AgentFields): Agent {
+  create(input: Omit<AgentFields, 'toolAccess' | 'maxSteps'> & Partial<Pick<AgentFields, 'toolAccess' | 'maxSteps'>>): Agent {
+    const fields: AgentFields = { toolAccess: 'write', maxSteps: DEFAULT_MAX_STEPS, ...input };
     const valid = this.validate(fields) as AgentFields;
     if (!valid.providerId) throw new UserError('Choose a provider.');
     const agent = this.agents.create(valid);

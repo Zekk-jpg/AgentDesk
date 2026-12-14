@@ -15,11 +15,14 @@ describe('migrations', () => {
       'agent_runs',
       'agents',
       'app_settings',
+      'change_sets',
       'conversation_agents',
       'conversations',
+      'file_changes',
       'messages',
       'providers',
       'schema_migrations',
+      'tool_calls',
       'workspaces'
     ]);
   });
@@ -33,7 +36,7 @@ describe('migrations', () => {
       INSERT INTO messages VALUES ('m2', 'c', 'user', NULL, 'second id, first row', 'complete', 't');
       INSERT INTO messages VALUES ('m1', 'c', 'user', NULL, 'first id, second row', 'error', 't');
     `);
-    expect(migrate(db)).toEqual([3]);
+    expect(migrate(db, migrations.filter((m) => m.id <= 3))).toEqual([3]);
     const rows = db.prepare('SELECT id, content, status, author_name, run_id, error FROM messages ORDER BY rowid').all();
     expect(rows).toEqual([
       { id: 'm2', content: 'second id, first row', status: 'complete', author_name: null, run_id: null, error: null },

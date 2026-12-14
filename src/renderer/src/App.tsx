@@ -3,7 +3,7 @@ import type { AppEvent } from '../../shared/domain';
 import { ChatView } from './ChatView';
 import { useQueryClient } from '@tanstack/react-query';
 import { cacheWorkspace, errorText, useAppEvents, useConversations, useWorkspaces } from './data';
-import { RightPanel } from './RightPanel';
+import { RightPanel, type PanelTab } from './RightPanel';
 import { SettingsView } from './SettingsView';
 import { Sidebar } from './Sidebar';
 
@@ -27,6 +27,8 @@ export function App() {
   const [selection, setSelection] = useState<Selection>(loadSelection);
   const [showSettings, setShowSettings] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
+  const [panelTab, setPanelTab] = useState<PanelTab>('workspace');
+  const [openChangeSetId, setOpenChangeSetId] = useState<string | null>(null);
   const client = useQueryClient();
 
   const workspaces = useWorkspaces();
@@ -58,6 +60,11 @@ export function App() {
   }, []);
   useAppEvents(onEvent);
 
+  const reviewChanges = useCallback((changeSetId: string) => {
+    setPanelTab('changes');
+    setOpenChangeSetId(changeSetId);
+  }, []);
+
   const select = (next: Selection) => {
     setSelection(next);
     setShowSettings(false);
@@ -80,11 +87,11 @@ export function App() {
 
   let main;
   if (showSettings) main = <SettingsView />;
-  else if (workspace && conversation) main = <ChatView key={conversation.id} workspace={workspace} conversation={conversation} />;
+  else if (workspace && conversation) main = <ChatView key={conversation.id} workspace={workspace} conversation={conversation} onReviewChanges={reviewChanges} />;
   else main = <EmptyState hasWorkspaces={(workspaces.data?.length ?? 0) > 0} onAddWorkspace={addWorkspace} />;
 
   return (
-    <div className={workspace && !showSettings ? 'shell with-panel' : 'shell'}>
+    <div className={workspace && !showSettings ? `shell with-panel${panelTab === 'changes' ? ' wide-panel' : ''}` : 'shell'}>
       <Sidebar
         workspaces={workspaces.data ?? []}
         selection={selection}
@@ -95,7 +102,15 @@ export function App() {
         onOpenSettings={() => setShowSettings(true)}
       />
       <main className="main">{main}</main>
-      {workspace && !showSettings && <RightPanel workspace={workspace} />}
+      {workspace && !showSettings && (
+        <RightPanel
+          workspace={workspace}
+          tab={panelTab}
+          onTab={setPanelTab}
+          openChangeSetId={openChangeSetId}
+          onOpenChangeSet={setOpenChangeSetId}
+        />
+      )}
     </div>
   );
 }

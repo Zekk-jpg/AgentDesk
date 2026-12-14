@@ -1,26 +1,43 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { ApprovalMode, Workspace } from '../../shared/domain';
-import { errorText } from './data';
+import { ChangesPanel } from './ChangesPanel';
+import { errorText, useChangeSets } from './data';
 
-type Tab = 'workspace' | 'changes' | 'tasks';
+export type PanelTab = 'workspace' | 'changes' | 'tasks';
 
-export function RightPanel({ workspace }: { workspace: Workspace }) {
-  const [tab, setTab] = useState<Tab>('workspace');
+export function RightPanel({
+  workspace,
+  tab,
+  onTab,
+  openChangeSetId,
+  onOpenChangeSet
+}: {
+  workspace: Workspace;
+  tab: PanelTab;
+  onTab(tab: PanelTab): void;
+  openChangeSetId: string | null;
+  onOpenChangeSet(id: string | null): void;
+}) {
+  const sets = useChangeSets(workspace.id);
+  const pending = sets.data?.filter((s) => s.status === 'pending').length ?? 0;
 
   return (
     <aside className="panel" aria-label="Details">
       <div className="tabs" role="tablist">
         {(['workspace', 'changes', 'tasks'] as const).map((t) => (
-          <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? 'tab active' : 'tab'} onClick={() => setTab(t)}>
+          <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? 'tab active' : 'tab'} onClick={() => onTab(t)}>
             {t[0]!.toUpperCase() + t.slice(1)}
+            {t === 'changes' && pending > 0 && (
+              <span className="count" aria-label={`${pending} waiting for review`}>
+                {pending}
+              </span>
+            )}
           </button>
         ))}
       </div>
       <div className="panel-body">
         {tab === 'workspace' && <WorkspaceDetails key={workspace.id} workspace={workspace} />}
-        {tab === 'changes' && (
-          <p className="muted">Agents' file changes will appear here for review once agents can edit files.</p>
-        )}
+        {tab === 'changes' && <ChangesPanel workspace={workspace} openId={openChangeSetId} onOpen={onOpenChangeSet} />}
         {tab === 'tasks' && <p className="muted">The task board arrives together with multi-agent work.</p>}
       </div>
     </aside>

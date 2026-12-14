@@ -1,13 +1,21 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import type { Agent, Conversation, Message, Workspace } from '../../shared/domain';
-import { errorText, useAgents, useMembers, useMessages } from './data';
+import type { Agent, Conversation, Message, ToolStep, Workspace } from '../../shared/domain';
+import { errorText, useAgents, useChangeSets, useMembers, useMessages, useRunSteps } from './data';
 
-export function ChatView({ workspace, conversation }: { workspace: Workspace; conversation: Conversation }) {
+export function ChatView({
+  workspace,
+  conversation,
+  onReviewChanges
+}: {
+  workspace: Workspace;
+  conversation: Conversation;
+  onReviewChanges(changeSetId: string): void;
+}) {
   return (
     <div className="chat">
       <ChatHeader conversation={conversation} workspace={workspace} />
       <AgentsBar conversationId={conversation.id} />
-      <MessageList conversationId={conversation.id} />
+      <MessageList conversationId={conversation.id} workspaceId={workspace.id} onReviewChanges={onReviewChanges} />
       <Composer conversationId={conversation.id} />
     </div>
   );
@@ -78,7 +86,15 @@ function ChatHeader({ conversation, workspace }: { conversation: Conversation; w
   );
 }
 
-function MessageList({ conversationId }: { conversationId: string }) {
+function MessageList({
+  conversationId,
+  workspaceId,
+  onReviewChanges
+}: {
+  conversationId: string;
+  workspaceId: string;
+  onReviewChanges(changeSetId: string): void;
+}) {
   const query = useMessages(conversationId);
   const scroller = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
@@ -111,7 +127,7 @@ function MessageList({ conversationId }: { conversationId: string }) {
         <p className="muted empty-chat">No messages yet. Add an agent above, then write to it; with more than one agent, mention who should answer with @name.</p>
       )}
       {messages.map((m) => (
-        <MessageItem key={m.id} message={m} />
+        <MessageItem key={m.id} message={m} workspaceId={workspaceId} onReviewChanges={onReviewChanges} />
       ))}
     </div>
   );
@@ -175,12 +191,23 @@ function AgentsBar({ conversationId }: { conversationId: string }) {
 
 const formatTokens = (n: number) => n.toLocaleString();
 
-function MessageItem({ message }: { message: Message }) {
+function MessageItem({
+  message,
+  workspaceId,
+  onReviewChanges
+}: {
+  message: Message;
+  workspaceId: string;
+  onReviewChanges(changeSetId: string): void;
+}) {
   const time = new Date(message.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   const author =
     message.authorKind === 'agent' ? `@${message.authorName ?? 'agent'}` : message.authorKind === 'user' ? 'You' : 'System';
   const streaming = message.status === 'streaming';
   const [stopping, setStopping] = useState(false);
+  const steps = useRunSteps(message.authorKind === 'agent' ? message.runId : null).data ?? [];
+  const current = streaming ? steps.findLast((s) => s.status === 'running') : undefined;
+  const activity = current ? `${current.name} ${current.target}…` : steps.length ? 'working…' : message.content ? 'writing…' : 'thinking…';
 
   const stop = async () => {
     if (!message.runId) return;
@@ -201,18 +228,22 @@ function MessageItem({ message }: { message: Message }) {
         </time>
         {streaming && (
           <>
-            <span className="muted small">{message.content ? 'writing…' : 'thinking…'}</span>
+            <span className="muted small activity">{activity}</span>
             <button className="secondary small-btn stop-btn" disabled={stopping} onClick={() => void stop()}>
               Stop
             </button>
           </>
         )}
       </div>
-      {(message.content || streaming) && (
+      {steps.length > 0 && <ToolSteps steps={steps} live={streaming} />}
+      {(message.content || (streaming && !current)) && (
         <div className="msg-body">
           {message.content}
           {streaming && <span className="cursor" aria-hidden="true" />}
         </div>
+      )}
+      {message.changeSetId && (
+        <ChangesNote workspaceId={workspaceId} changeSetId={message.changeSetId} onReview={onReviewChanges} />
       )}
       {message.status === 'cancelled' && <p className="muted small msg-note">Stopped.</p>}
       {message.error && <p className={`small msg-note ${message.status === 'error' ? 'error' : 'muted'}`}>{message.error}</p>}
@@ -224,6 +255,62 @@ function MessageItem({ message }: { message: Message }) {
     </article>
   );
 }
+const STEP_ICON: Record<ToolStep['status'], string> = { running: '…', ok: '✓', error: '✗' };
+
+/** The tools a reply used: open while it works, folded afterwards. */
+function ToolSteps({ steps, live }: { steps: ToolStep[]; live: boolean }) {
+  const failed = steps.filter((s) => s.status === 'error').length;
+  const [open, setOpen] = useState(live);
+  useEffect(() => {
+    if (!live) setOpen(false);
+  }, [live]);
+  const shown = live ? steps.slice(-8) : steps;
+  return (
+    <details className="steps" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary className="small muted">
+        {steps.length} tool call{steps.length === 1 ? '' : 's'}
+        {failed > 0 && ` · ${failed} failed`}
+      </summary>
+      <ol className="step-list">
+        {live && steps.length > shown.length && <li className="muted small">… {steps.length - shown.length} earlier</li>}
+        {shown.map((step) => (
+          <li key={step.id} className={`step step-${step.status}`} title={step.detail ?? undefined}>
+            <span className="step-icon" aria-label={step.status}>
+              {STEP_ICON[step.status]}
+            </span>
+            <span className="mono">{step.name}</span> <span className="step-target">{step.target}</span>
+            {step.detail && <span className="muted step-detail"> — {step.detail}</span>}
+          </li>
+        ))}
+      </ol>
+    </details>
+  );
+}
+
+function ChangesNote({
+  workspaceId,
+  changeSetId,
+  onReview
+}: {
+  workspaceId: string;
+  changeSetId: string;
+  onReview(changeSetId: string): void;
+}) {
+  const set = useChangeSets(workspaceId).data?.find((s) => s.id === changeSetId);
+  if (!set) return null;
+  const state = { pending: 'waiting for review', applied: 'applied', rejected: 'rejected', reverted: 'reverted' }[set.status];
+  return (
+    <div className={`changes-note changes-${set.status}`}>
+      <span className="small">
+        Changed {set.files.length} file{set.files.length === 1 ? '' : 's'} · {state}
+      </span>
+      <button className="secondary small-btn" onClick={() => onReview(set.id)}>
+        {set.status === 'pending' ? 'Review' : 'View'}
+      </button>
+    </div>
+  );
+}
+
 /** The `@partial` being typed just before the caret, if any. */
 function mentionAt(text: string, caret: number): { start: number; query: string } | null {
   const match = /(?:^|[^\w@])@([A-Za-z0-9_-]*)$/.exec(text.slice(0, caret));
@@ -299,10 +386,10 @@ function Composer({ conversationId }: { conversationId: string }) {
   const memberCount = members.data?.length ?? 0;
   const placeholder =
     memberCount === 1
-      ? `Message @${members.data![0]!.name}…  (Enter to send, Shift+Enter for a new line)`
+      ? `Message @${members.data![0]!.name}…`
       : memberCount > 1
-        ? 'Write a message; mention who should answer with @name…'
-        : 'Write a message…  (Enter to send, Shift+Enter for a new line)';
+        ? 'Mention who should answer with @name…'
+        : 'Write a message…';
 
   return (
     <form
@@ -361,6 +448,7 @@ function Composer({ conversationId }: { conversationId: string }) {
           onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
           onKeyDown={onKeyDown}
           aria-label="Message"
+          title="Enter sends, Shift+Enter adds a line"
         />
         <button type="submit" disabled={sending || !text.trim()}>
           Send

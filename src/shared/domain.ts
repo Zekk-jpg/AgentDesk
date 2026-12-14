@@ -39,6 +39,9 @@ export interface Provider {
   updatedAt: string;
 }
 
+/** What an agent may do with the project's files. */
+export type ToolAccess = 'none' | 'read' | 'write';
+
 export interface Agent {
   id: string;
   /** Unique handle used in @mentions: letters, digits, '-' and '_'. */
@@ -48,6 +51,9 @@ export interface Agent {
   /** Null when its provider was removed; the agent can't answer until it gets a new one. */
   providerId: string | null;
   model: string;
+  toolAccess: ToolAccess;
+  /** Model calls per reply before the agent must wrap up. */
+  maxSteps: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -76,8 +82,59 @@ export interface Message {
   runId: string | null;
   /** Tokens the run used, once it has finished (when the provider reports them). */
   usage: TokenUsage | null;
+  /** The change set holding the file changes this reply made, if any. */
+  changeSetId: string | null;
   createdAt: string;
 }
+
+/** One tool call an agent made while writing a reply. */
+export interface ToolStep {
+  id: string;
+  runId: string;
+  /** Which model call (1-based) asked for it. */
+  iteration: number;
+  name: string;
+  /** Short description of the target, e.g. a file path or search text. */
+  target: string;
+  status: 'running' | 'ok' | 'error';
+  /** Error message, or a one-line summary of the result. */
+  detail: string | null;
+  durationMs: number | null;
+}
+
+/**
+ * - `pending`: waiting for the user (or for conflicts to be resolved).
+ * - `applied`: written to disk; can be reverted.
+ * - `rejected` / `reverted`: discarded / undone.
+ */
+export type ChangeSetStatus = 'pending' | 'applied' | 'rejected' | 'reverted';
+export type FileChangeKind = 'create' | 'modify' | 'delete';
+
+export interface ChangeSet {
+  id: string;
+  workspaceId: string;
+  conversationId: string | null;
+  agentName: string | null;
+  status: ChangeSetStatus;
+  files: { path: string; kind: FileChangeKind }[];
+  /** e.g. why an automatic apply did not happen. */
+  note: string | null;
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt: string | null;
+}
+
+export interface ChangeSetDetail extends Omit<ChangeSet, 'files'> {
+  files: { path: string; kind: FileChangeKind; before: string | null; after: string | null }[];
+}
+
+/** A file whose disk content no longer matches what the change set expects. */
+export interface Conflict {
+  path: string;
+  reason: string;
+}
+
+export type ApplyResult = { ok: true } | { ok: false; conflicts: Conflict[] };
 
 /** Pushed from the main process to the renderer. */
 export type AppEvent =
@@ -89,5 +146,7 @@ export type AppEvent =
   | { type: 'message.created'; message: Message }
   /** Sent while a reply streams (with the full text so far) and when it finishes. */
   | { type: 'message.updated'; message: Message }
+  | { type: 'run.step'; conversationId: string; step: ToolStep }
+  | { type: 'change_set.changed'; workspaceId: string; changeSetId: string }
   | { type: 'providers.changed' }
   | { type: 'agents.changed' };
