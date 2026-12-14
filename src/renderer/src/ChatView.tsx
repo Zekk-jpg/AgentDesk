@@ -1,6 +1,18 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import type { Agent, Conversation, Message, ToolStep, Workspace } from '../../shared/domain';
-import { errorText, useAgents, useChangeSets, useMembers, useMessages, useRunSteps } from './data';
+import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent } from 'react';
+import type { Agent, AttachmentInfo, Conversation, Message, ToolStep, Workspace } from '../../shared/domain';
+import { errorText, useAgents, useChangeSets, useImageUrl, useMembers, useMessages, useRunSteps, useSummary } from './data';
+
+/** Matches the main process's limits, so mistakes show before sending. */
+const MAX_IMAGES = 4;
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+
+interface PendingImage {
+  key: string;
+  name: string;
+  data: Uint8Array;
+  url: string;
+}
 
 export function ChatView({
   workspace,
@@ -15,9 +27,28 @@ export function ChatView({
     <div className="chat">
       <ChatHeader conversation={conversation} workspace={workspace} />
       <AgentsBar conversationId={conversation.id} />
+      <SummaryNote conversationId={conversation.id} />
       <MessageList conversationId={conversation.id} workspaceId={workspace.id} onReviewChanges={onReviewChanges} />
       <Composer conversationId={conversation.id} />
     </div>
+  );
+}
+
+/** Tells the person when agents no longer see the conversation's older messages in full. */
+function SummaryNote({ conversationId }: { conversationId: string }) {
+  const summary = useSummary(conversationId).data;
+  if (!summary) return null;
+  return (
+    <details className="summary-note">
+      <summary className="small muted">
+        Agents see a summary of the first {summary.messageCount} messages instead of the messages themselves.
+      </summary>
+      <div className="summary-text small">{summary.content}</div>
+      <p className="muted small">
+        Written by @{summary.agentName ?? 'agent'}
+        {summary.model && ` (${summary.model})`} on {new Date(summary.createdAt).toLocaleString()}.
+      </p>
+    </details>
   );
 }
 
@@ -262,6 +293,13 @@ function MessageItem({
         )}
       </div>
       {steps.length > 0 && <ToolSteps steps={steps} live={streaming} />}
+      {message.attachments.length > 0 && (
+        <div className="msg-images">
+          {message.attachments.map((a) => (
+            <AttachedImage key={a.id} attachment={a} />
+          ))}
+        </div>
+      )}
       {(message.content || (streaming && !current && !waiting)) && (
         <div className="msg-body">
           {message.content}
@@ -281,6 +319,22 @@ function MessageItem({
     </article>
   );
 }
+function AttachedImage({ attachment }: { attachment: AttachmentInfo }) {
+  const url = useImageUrl(attachment.id);
+  const [large, setLarge] = useState(false);
+  const label = `${attachment.name} (${formatBytes(attachment.size)})`;
+  if (!url) return <span className="msg-image placeholder" title={label} />;
+  return (
+    <button type="button" className={`msg-image${large ? ' large' : ''}`} onClick={() => setLarge(!large)} title={label} aria-label={large ? `Shrink ${attachment.name}` : `Enlarge ${attachment.name}`}>
+      <img src={url} alt={attachment.name} />
+    </button>
+  );
+}
+
+function formatBytes(n: number): string {
+  return n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
 const STEP_ICON: Record<ToolStep['status'], string> = { running: '…', ok: '✓', error: '✗' };
 
 /** The tools a reply used: open while it works, folded afterwards. */
@@ -349,7 +403,10 @@ function Composer({ conversationId }: { conversationId: string }) {
   const [caret, setCaret] = useState(0);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [images, setImages] = useState<PendingImage[]>([]);
+  const [dragging, setDragging] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
   const agents = useAgents();
   const members = useMembers(conversationId);
   const messages = useMessages(conversationId);
@@ -357,6 +414,55 @@ function Composer({ conversationId }: { conversationId: string }) {
   const replying = (messages.data?.pages[0]?.messages ?? []).filter((m) => m.status === 'streaming' && m.runId);
 
   useEffect(() => input.current?.focus(), [conversationId]);
+  // Images picked for one conversation don't follow to another.
+  useEffect(
+    () => () =>
+      setImages((list) => {
+        for (const image of list) URL.revokeObjectURL(image.url);
+        return [];
+      }),
+    [conversationId]
+  );
+
+  const addFiles = async (files: File[]) => {
+    const accepted: PendingImage[] = [];
+    const problems: string[] = [];
+    for (const file of files) {
+      if (!IMAGE_TYPES.includes(file.type)) problems.push(`${file.name || 'That file'} is not a PNG, JPEG, GIF or WebP image.`);
+      else if (file.size > MAX_IMAGE_BYTES) problems.push(`${file.name} is larger than 5 MB.`);
+      else {
+        const data = new Uint8Array(await file.arrayBuffer());
+        accepted.push({ key: crypto.randomUUID(), name: file.name || 'pasted image.png', data, url: URL.createObjectURL(file) });
+      }
+    }
+    setImages((list) => {
+      const room = MAX_IMAGES - list.length;
+      if (accepted.length > room) problems.push(`Attach at most ${MAX_IMAGES} images to a message.`);
+      for (const extra of accepted.slice(Math.max(0, room))) URL.revokeObjectURL(extra.url);
+      return [...list, ...accepted.slice(0, Math.max(0, room))];
+    });
+    setError(problems[0] ?? null);
+  };
+
+  const removeImage = (key: string) =>
+    setImages((list) => {
+      const gone = list.find((i) => i.key === key);
+      if (gone) URL.revokeObjectURL(gone.url);
+      return list.filter((i) => i.key !== key);
+    });
+
+  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = [...event.clipboardData.files].filter((f) => f.type.startsWith('image/'));
+    if (files.length === 0) return;
+    event.preventDefault();
+    void addFiles(files);
+  };
+
+  const onDrop = (event: DragEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setDragging(false);
+    void addFiles([...event.dataTransfer.files]);
+  };
 
   // Members first, then every other agent (mentioning one adds it to the conversation).
   const mention = mentionAt(text, caret);
@@ -379,14 +485,21 @@ function Composer({ conversationId }: { conversationId: string }) {
     });
   };
 
+  const canSend = Boolean(text.trim() || images.length);
   const send = async () => {
-    if (!text.trim() || sending) return;
+    if (!canSend || sending) return;
     setSending(true);
     setError(null);
     try {
-      await window.agentDesk.messages.send(conversationId, text);
+      await window.agentDesk.messages.send(
+        conversationId,
+        text,
+        images.map((i) => ({ name: i.name, data: i.data }))
+      );
       setText('');
       setCaret(0);
+      for (const image of images) URL.revokeObjectURL(image.url);
+      setImages([]);
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -419,11 +532,20 @@ function Composer({ conversationId }: { conversationId: string }) {
 
   return (
     <form
-      className="composer"
+      className={`composer${dragging ? ' dragging' : ''}`}
       onSubmit={(e) => {
         e.preventDefault();
         void send();
       }}
+      onDragOver={(e) => {
+        if (![...e.dataTransfer.types].includes('Files')) return;
+        e.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+      }}
+      onDrop={onDrop}
     >
       {error && <p className="error small">{error}</p>}
       {replying.length > 0 && (
@@ -472,7 +594,40 @@ function Composer({ conversationId }: { conversationId: string }) {
           <span className="muted small mention-hint">Tab to complete</span>
         </div>
       )}
+      {images.length > 0 && (
+        <ul className="pending-images" aria-label="Images to send">
+          {images.map((image) => (
+            <li key={image.key} className="pending-image">
+              <img src={image.url} alt={image.name} title={image.name} />
+              <button type="button" className="icon-btn small" onClick={() => removeImage(image.key)} aria-label={`Remove ${image.name}`}>
+                ×
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       <div className="composer-row">
+        <button
+          type="button"
+          className="secondary attach-btn"
+          onClick={() => picker.current?.click()}
+          disabled={images.length >= MAX_IMAGES}
+          title="Attach images (or paste or drop them here)"
+          aria-label="Attach images"
+        >
+          +
+        </button>
+        <input
+          ref={picker}
+          type="file"
+          accept={IMAGE_TYPES.join(',')}
+          multiple
+          hidden
+          onChange={(e) => {
+            void addFiles([...(e.target.files ?? [])]);
+            e.target.value = '';
+          }}
+        />
         <textarea
           ref={input}
           rows={Math.min(8, Math.max(1, text.split('\n').length))}
@@ -484,10 +639,11 @@ function Composer({ conversationId }: { conversationId: string }) {
           }}
           onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
           onKeyDown={onKeyDown}
+          onPaste={onPaste}
           aria-label="Message"
           title="Enter sends, Shift+Enter adds a line"
         />
-        <button type="submit" disabled={sending || !text.trim()}>
+        <button type="submit" disabled={sending || !canSend}>
           Send
         </button>
       </div>

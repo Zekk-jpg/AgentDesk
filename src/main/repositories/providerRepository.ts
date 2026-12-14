@@ -8,6 +8,7 @@ export interface ProviderRecord {
   kind: ProviderKind;
   name: string;
   baseUrl: string | null;
+  startCommand: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -17,6 +18,7 @@ interface ProviderRow {
   kind: ProviderKind;
   name: string;
   base_url: string | null;
+  start_command: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -26,6 +28,7 @@ const toRecord = (row: ProviderRow): ProviderRecord => ({
   kind: row.kind,
   name: row.name,
   baseUrl: row.base_url,
+  startCommand: row.start_command,
   createdAt: row.created_at,
   updatedAt: row.updated_at
 });
@@ -45,23 +48,23 @@ export class ProviderRepository {
     return row ? toRecord(row as unknown as ProviderRow) : null;
   }
 
-  create(input: { kind: ProviderKind; name: string; baseUrl: string | null }): ProviderRecord {
+  create(input: { kind: ProviderKind; name: string; baseUrl: string | null; startCommand?: string | null }): ProviderRecord {
     const now = nowIso();
-    const record: ProviderRecord = { id: newId(), ...input, createdAt: now, updatedAt: now };
+    const record: ProviderRecord = { id: newId(), ...input, startCommand: input.startCommand ?? null, createdAt: now, updatedAt: now };
     runNamed(
       this.db,
-      `INSERT INTO providers (id, kind, name, base_url, created_at, updated_at)
-       VALUES (@id, @kind, @name, @baseUrl, @createdAt, @updatedAt)`,
+      `INSERT INTO providers (id, kind, name, base_url, start_command, created_at, updated_at)
+       VALUES (@id, @kind, @name, @baseUrl, @startCommand, @createdAt, @updatedAt)`,
       record
     );
     return record;
   }
 
-  update(id: string, changes: { name?: string; baseUrl?: string | null }): ProviderRecord {
+  update(id: string, changes: { name?: string; baseUrl?: string | null; startCommand?: string | null }): ProviderRecord {
     const existing = this.get(id);
     if (!existing) throw new Error('Provider not found');
     const next: ProviderRecord = { ...existing, ...changes, updatedAt: nowIso() };
-    runNamed(this.db, 'UPDATE providers SET name = @name, base_url = @baseUrl, updated_at = @updatedAt WHERE id = @id', next);
+    runNamed(this.db, 'UPDATE providers SET name = @name, base_url = @baseUrl, start_command = @startCommand, updated_at = @updatedAt WHERE id = @id', next);
     return next;
   }
 

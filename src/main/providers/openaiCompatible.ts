@@ -140,7 +140,17 @@ function toOpenAIMessages(messages: ChatMessage[]): Param[] {
   const out: Param[] = [];
   for (const m of messages) {
     if (m.role === 'user') {
-      out.push({ role: 'user', content: m.content });
+      if (!m.images?.length) {
+        out.push({ role: 'user', content: m.content });
+        continue;
+      }
+      out.push({
+        role: 'user',
+        content: [
+          ...m.images.map((image) => ({ type: 'image_url' as const, image_url: { url: `data:${image.mime};base64,${image.data}` } })),
+          ...(m.content ? [{ type: 'text' as const, text: m.content }] : [])
+        ]
+      });
     } else if (m.role === 'assistant') {
       const toolCalls =
         (m.providerData as OpenAI.Chat.Completions.ChatCompletionMessageToolCall[] | undefined) ??

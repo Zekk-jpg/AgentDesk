@@ -1,10 +1,11 @@
-import type { Provider, ProviderKind } from '../../shared/domain';
+import type { LocalServerStatus, Provider, ProviderKind } from '../../shared/domain';
 import type { Db } from '../db/sqlite';
 import { ProviderError, type ChatProvider, type ProviderFactory } from '../providers';
 import { ProviderRepository, type ProviderRecord } from '../repositories/providerRepository';
 import { cleanName } from './appServices';
 import { UserError } from './errors';
 import type { EventSink } from './events';
+import type { LocalServerManager } from './localServers';
 
 /** What the service needs from the secret store (SecretStore satisfies it). */
 export interface SecretAccess {
@@ -17,6 +18,17 @@ export interface SecretAccess {
 export const providerSecretId = (providerId: string) => `provider.${providerId}.api-key`;
 
 const MODEL_LIST_TIMEOUT_MS = 15_000;
+const MAX_COMMAND_LENGTH = 2_000;
+
+/** A start command only makes sense for a server at a base URL the user chose. */
+function cleanStartCommand(kind: ProviderKind, value: string | null | undefined): string | null {
+  const command = value?.trim() ?? '';
+  if (!command) return null;
+  if (kind !== 'openai-compatible') throw new UserError('Only local or other OpenAI-compatible providers can have a start command.');
+  if (command.length > MAX_COMMAND_LENGTH) throw new UserError('The start command is too long.');
+  if (/[\r\n]/.test(command)) throw new UserError('The start command must be a single line.');
+  return command;
+}
 
 /** Normalizes a base URL; null/empty means "the kind's default". */
 function cleanBaseUrl(kind: ProviderKind, value: string | null | undefined): string | null {
@@ -49,7 +61,8 @@ export class ProviderService {
     db: Db,
     private readonly secrets: SecretAccess,
     private readonly events: EventSink,
-    private readonly factory: ProviderFactory
+    private readonly factory: ProviderFactory,
+    private readonly servers?: LocalServerManager
   ) {
     this.repository = new ProviderRepository(db);
   }
@@ -68,11 +81,18 @@ export class ProviderService {
     return record;
   }
 
-  async create(input: { kind: ProviderKind; name: string; baseUrl?: string | null; apiKey?: string | null }): Promise<Provider> {
+  async create(input: {
+    kind: ProviderKind;
+    name: string;
+    baseUrl?: string | null;
+    apiKey?: string | null;
+    startCommand?: string | null;
+  }): Promise<Provider> {
     const name = cleanName(input.name, 'Provider name');
     const baseUrl = cleanBaseUrl(input.kind, input.baseUrl);
+    const startCommand = cleanStartCommand(input.kind, input.startCommand);
     const apiKey = input.apiKey?.trim() ? cleanApiKey(input.apiKey) : null;
-    const record = this.repository.create({ kind: input.kind, name, baseUrl });
+    const record = this.repository.create({ kind: input.kind, name, baseUrl, startCommand });
     if (apiKey) {
       try {
         await this.secrets.set(providerSecretId(record.id), apiKey);
@@ -85,11 +105,12 @@ export class ProviderService {
     return this.withKeyFlag(record);
   }
 
-  async update(id: string, changes: { name?: string; baseUrl?: string | null }): Promise<Provider> {
+  async update(id: string, changes: { name?: string; baseUrl?: string | null; startCommand?: string | null }): Promise<Provider> {
     const existing = this.require(id);
     const record = this.repository.update(id, {
       ...(changes.name !== undefined && { name: cleanName(changes.name, 'Provider name') }),
-      ...(changes.baseUrl !== undefined && { baseUrl: cleanBaseUrl(existing.kind, changes.baseUrl) })
+      ...(changes.baseUrl !== undefined && { baseUrl: cleanBaseUrl(existing.kind, changes.baseUrl) }),
+      ...(changes.startCommand !== undefined && { startCommand: cleanStartCommand(existing.kind, changes.startCommand) })
     });
     this.events.emit({ type: 'providers.changed' });
     return this.withKeyFlag(record);
@@ -107,18 +128,46 @@ export class ProviderService {
   /** Agents using this provider keep their settings but can't answer until given another one. */
   async remove(id: string): Promise<void> {
     if (!this.repository.delete(id)) return;
+    this.servers?.stop(id);
     await this.secrets.delete(providerSecretId(id));
     this.events.emit({ type: 'providers.changed' });
     this.events.emit({ type: 'agents.changed' });
   }
 
-  /** Builds a ready-to-use adapter. Throws UserError/ProviderError with a message for the user. */
-  async resolve(id: string | null): Promise<ChatProvider> {
+  /**
+   * Builds a ready-to-use adapter, starting the provider's local server first if it has a start
+   * command and isn't answering. Throws UserError/ProviderError with a message for the user.
+   */
+  async resolve(id: string | null, signal?: AbortSignal): Promise<ChatProvider> {
     if (!id) throw new UserError('This agent has no provider. Choose one in Settings → Agents.');
     const record = this.repository.get(id);
     if (!record) throw new UserError('This agent\'s provider was removed. Choose another in Settings → Agents.');
+    if (record.startCommand) await this.servers?.ensureRunning(record, signal);
     const apiKey = await this.secrets.get(providerSecretId(id));
     return this.factory({ kind: record.kind, baseUrl: record.baseUrl, apiKey });
+  }
+
+  /** Local servers of the providers that have a start command. */
+  async serverStatuses(): Promise<LocalServerStatus[]> {
+    const servers = this.servers;
+    if (!servers) return [];
+    return Promise.all(this.repository.list().filter((r) => r.startCommand).map((r) => servers.status(r)));
+  }
+
+  /** Starts a provider's local server (if it isn't answering already) and waits for it. */
+  async startServer(id: string): Promise<LocalServerStatus> {
+    const record = this.require(id);
+    if (!record.startCommand || !this.servers) throw new UserError('This provider has no start command.');
+    await this.servers.ensureRunning(record);
+    return this.servers.status(record);
+  }
+
+  stopServer(id: string): void {
+    this.servers?.stop(id);
+  }
+
+  serverLog(id: string): string {
+    return this.servers?.log(id) ?? '';
   }
 
   /** Lists the provider's models; doubles as a connection test. */

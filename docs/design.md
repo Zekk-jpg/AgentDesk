@@ -38,7 +38,7 @@ locks.
 | `agents` | Name, role, system prompt, provider + model, allowed tools, iteration limit. Global library, reusable across workspaces |
 | `conversations` | A channel inside a workspace; members are agents |
 | `messages` | Author (user/agent/system), markdown content, mentions, reply-to, status (streaming/complete/error) |
-| `attachments` | Images/files attached to a message |
+| `attachments` | Images attached to a message (bytes in the database) |
 | `agent_runs` | One agent answering one trigger: status, iterations, error, token usage |
 | `tool_calls` | Each tool call in a run: tool, arguments, result, duration |
 | `change_sets`, `file_changes` | See above: per-file before/after content and base hash |
@@ -84,7 +84,7 @@ Libraries: `react-markdown` + `shiki`, TanStack Query. Diffs use a small built-i
 
 ## Phases
 
-Each phase ends with something that runs, with tests. Done: phases 1 to 4.
+Each phase ends with something that runs, with tests. Done: phases 1 to 5.
 
 1. **Foundation and CI:** workspaces (pick a folder), conversations, human-only messages,
    three-column layout, main→renderer events; GitHub Actions running typecheck, tests and a
@@ -126,4 +126,20 @@ Each phase ends with something that runs, with tests. Done: phases 1 to 4.
    - "No tools" agents get no tools at all, so models without tool calling still work.
 5. **Local models and context:** starting vLLM/Ollama, conversation summaries, image
    attachments (vision).
+   - An OpenAI-compatible provider can have a start command (`ollama serve`,
+     `vllm serve …`). When an agent needs the provider and its base URL doesn't answer,
+     AgentDesk runs the command and waits up to 5 minutes for it; agents that need the server
+     meanwhile wait for the same start. Settings shows the state, the output, Start and Stop.
+     Servers AgentDesk started are stopped (with their child processes) when it quits;
+     servers it didn't start are never touched.
+   - Context: the newest messages up to about 60,000 characters / 50 messages are sent as they
+     are. Past that, the older ones are summarized with the replying agent's own model,
+     keeping the newest half of the budget, so a new summary is needed only now and then;
+     later summaries fold in the earlier one. The summary goes in the system prompt, shows as
+     a step of the reply, and the chat says the agents see it. If summarizing fails, the older
+     messages are left out instead and the reply goes on.
+   - Images (PNG, JPEG, GIF, WebP; up to 4 per message, 5 MB each, type checked from the
+     bytes) can be attached by picking, pasting or dropping. The 6 newest images in the
+     context are sent to the model; older ones are mentioned by name. If a request with images
+     fails, the error suggests a vision model.
 6. **Distribution:** icons, code signing, auto-update, installers for all three systems.

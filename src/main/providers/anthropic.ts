@@ -119,7 +119,16 @@ function toAnthropicMessages(messages: ChatMessage[]): Anthropic.MessageParam[] 
   const out: Anthropic.MessageParam[] = [];
   for (const m of messages) {
     if (m.role === 'user') {
-      out.push({ role: 'user', content: m.content });
+      if (!m.images?.length) {
+        out.push({ role: 'user', content: m.content });
+        continue;
+      }
+      const content: Anthropic.ContentBlockParam[] = m.images.map((image) => ({
+        type: 'image',
+        source: { type: 'base64', media_type: image.mime, data: image.data }
+      }));
+      if (m.content) content.push({ type: 'text', text: m.content });
+      out.push({ role: 'user', content });
     } else if (m.role === 'assistant') {
       // Send our own earlier response back unchanged (thinking blocks included): the API
       // checks that history it produced has not been edited.

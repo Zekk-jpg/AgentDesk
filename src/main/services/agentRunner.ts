@@ -1,17 +1,29 @@
-import type { Agent, Message, MessageStatus, TokenUsage, ToolStep } from '../../shared/domain';
+import type { Agent, ConversationSummary, Message, MessageStatus, TokenUsage, ToolStep } from '../../shared/domain';
 import { describeTask, parseTextualToolCall, prepareCall, toolSpecs, toolsFor, type ToolContext } from '../agent/tools';
 import { transaction, type Db } from '../db/sqlite';
-import { ProviderError, type ChatMessage, type ChatRequest, type ChatResult, type ToolCall, type ToolResult } from '../providers';
+import {
+  ProviderError,
+  type ChatImage,
+  type ChatMessage,
+  type ChatProvider,
+  type ChatRequest,
+  type ChatResult,
+  type ToolCall,
+  type ToolResult
+} from '../providers';
 import { AgentRepository } from '../repositories/agentRepository';
+import { AttachmentRepository } from '../repositories/attachmentRepository';
 import { ConversationRepository } from '../repositories/conversationRepository';
 import { MessageRepository } from '../repositories/messageRepository';
 import { ProviderRepository } from '../repositories/providerRepository';
 import { RunRepository } from '../repositories/runRepository';
+import { SummaryRepository } from '../repositories/summaryRepository';
 import { ToolCallRepository } from '../repositories/toolCallRepository';
 import { WorkspaceRepository } from '../repositories/workspaceRepository';
 import { FileView } from '../workspace/fileView';
 import { parseMentions } from './agentService';
 import type { ChangeSetService } from './changeSetService';
+import { planContext, SUMMARY_SYSTEM, summaryInput, toTranscript, type ContextLimits } from './contextBuilder';
 import { UserError } from './errors';
 import type { EventSink } from './events';
 import type { ProviderService } from './providerService';
@@ -20,9 +32,14 @@ import type { TaskService } from './taskService';
 export interface RunnerOptions {
   /** How often streamed text is saved and pushed to the UI. */
   flushIntervalMs?: number;
-  /** How many earlier messages an agent sees. */
+  /** How many earlier messages an agent sees, at most. */
   contextMessages?: number;
+  /** Rough size of the earlier messages an agent sees, in characters; older ones are summarized. */
+  contextChars?: number;
 }
+
+/** Messages after the summary that are loaded to build a context. */
+const MAX_LOADED_MESSAGES = 400;
 
 /** Where a run sits in a chain of agents mentioning each other. */
 interface Chain {
@@ -75,7 +92,9 @@ export class AgentRunner {
   /** Per conversation: resolves when its last queued run has finished. */
   private readonly queues = new Map<string, Promise<void>>();
   private readonly flushIntervalMs: number;
-  private readonly contextMessages: number;
+  private readonly attachments: AttachmentRepository;
+  private readonly summaries: SummaryRepository;
+  private readonly limits: ContextLimits;
   private closed = false;
 
   constructor(
@@ -93,9 +112,11 @@ export class AgentRunner {
     this.runs = new RunRepository(db);
     this.toolCalls = new ToolCallRepository(db);
     this.providerRecords = new ProviderRepository(db);
+    this.attachments = new AttachmentRepository(db);
+    this.summaries = new SummaryRepository(db);
     changeSets.isConversationBusy = (conversationId) => this.isConversationBusy(conversationId);
     this.flushIntervalMs = options.flushIntervalMs ?? 80;
-    this.contextMessages = options.contextMessages ?? 50;
+    this.limits = { messages: options.contextMessages ?? 50, chars: options.contextChars ?? 60_000 };
   }
 
   /** Call once at startup: fails runs a previous session left unfinished. */
@@ -237,12 +258,14 @@ export class AgentRunner {
     let usage: TokenUsage | null = null;
     let view: FileView | null = null;
     let toolContext: ToolContext | null = null;
+    let sentImages = false;
     const conversation = this.conversations.get(trigger.conversationId);
 
     try {
       signal.throwIfAborted();
       if (!conversation) throw new UserError('The conversation was deleted.');
-      const provider = await this.providers.resolve(agent.providerId);
+      // May start a local model server first, which can take a while.
+      const provider = await this.providers.resolve(agent.providerId, signal);
       signal.throwIfAborted(); // stopped while the provider was being set up
 
       const tools = toolsFor(agent.toolAccess);
@@ -252,8 +275,11 @@ export class AgentRunner {
         toolContext = { view, tasks: this.taskService.forAgent(conversation.workspaceId, conversation.id, agent.name) };
       }
       const specs = toolSpecs(tools);
-      const history: ChatMessage[] = this.context(agent, trigger);
-      const system = this.systemPrompt(agent, conversation.id, tools.length > 0);
+      const context = await this.context(agent, trigger, provider, runId, signal);
+      usage = addUsage(usage, context.usage);
+      const history: ChatMessage[] = context.history;
+      sentImages = history.some((m) => m.role === 'user' && m.images?.length);
+      const system = this.systemPrompt(agent, conversation.id, tools.length > 0, context.summary);
 
       for (let iteration = 1; ; iteration++) {
         const wrapUp = iteration > agent.maxSteps;
@@ -346,6 +372,7 @@ export class AgentRunner {
       } else {
         status = 'error';
         error = describeError(caught);
+        if (sentImages && caught instanceof ProviderError) error += ' (If this model cannot read images, ask an agent with a vision model.)';
         if (!(caught instanceof UserError || caught instanceof ProviderError)) console.error('[agent run]', caught);
       }
     } finally {
@@ -413,7 +440,7 @@ export class AgentRunner {
     });
   }
 
-  private systemPrompt(agent: Agent, conversationId: string, hasTools: boolean): string {
+  private systemPrompt(agent: Agent, conversationId: string, hasTools: boolean, summary: ConversationSummary | null): string {
     const conversation = this.conversations.get(conversationId);
     const workspace = conversation ? this.workspaces.get(conversation.workspaceId) : null;
     const others = this.agents.listMembers(conversationId).filter((a) => a.id !== agent.id);
@@ -442,7 +469,8 @@ export class AgentRunner {
         : '',
       fileLine,
       hasTools && workspace ? this.taskLines(workspace.id) : '',
-      'Reply in Markdown.'
+      'Reply in Markdown.',
+      summary ? `\nSummary of the earlier part of this conversation (those messages are not shown):\n${summary.content}` : ''
     ].filter(Boolean);
     return agent.systemPrompt ? `${agent.systemPrompt}\n\n${lines.join('\n')}` : lines.join('\n');
   }
@@ -457,22 +485,89 @@ export class AgentRunner {
     return `${head}\nOpen tasks:\n${shown.join('\n')}${more}`;
   }
 
-  /** Recent finished messages as a chat transcript from this agent's point of view. */
-  private context(agent: Agent, trigger: Message): ChatMessage[] {
-    const transcript: { role: 'user' | 'assistant'; content: string }[] = [];
-    for (const m of this.messages.recentFinished(trigger.conversationId, trigger.id, this.contextMessages)) {
-      if (!m.content.trim() || m.authorKind === 'system') continue;
-      const own = m.authorKind === 'agent' && m.authorId === agent.id;
-      const entry = own
-        ? { role: 'assistant' as const, content: m.content }
-        : { role: 'user' as const, content: m.authorKind === 'agent' ? `[@${m.authorName ?? 'agent'}]: ${m.content}` : m.content };
-      const last = transcript.at(-1);
-      if (last && last.role === entry.role) last.content += `\n\n${entry.content}`;
-      else transcript.push(entry);
+  /**
+   * The conversation as this agent sees it: the summary of its older part, if any, and the
+   * recent messages. When the recent messages outgrow the limits, the older ones are first
+   * summarized with the agent's own model; if that fails, they are just left out.
+   */
+  private async context(
+    agent: Agent,
+    trigger: Message,
+    provider: ChatProvider,
+    runId: string,
+    signal: AbortSignal
+  ): Promise<{ history: ChatMessage[]; summary: ConversationSummary | null; usage: TokenUsage | null }> {
+    let summary = this.summaries.latest(trigger.conversationId);
+    const messages = this.messages
+      .finishedBetween(trigger.conversationId, summary?.throughMessageId ?? null, trigger.id, MAX_LOADED_MESSAGES)
+      .filter((m) => m.authorKind !== 'system' && (m.content.trim() || m.attachments.length));
+    const plan = planContext(messages, this.limits);
+    let recent = plan.recent;
+    let usage: TokenUsage | null = null;
+    if (plan.toSummarize.length) {
+      try {
+        const made = await this.summarize(agent, provider, summary, plan.toSummarize, runId, trigger.conversationId, signal);
+        summary = made.summary;
+        usage = made.usage;
+      } catch (error) {
+        if (signal.aborted) throw error;
+        console.warn('[agent run] summarizing failed:', error instanceof Error ? error.message : error);
+        recent = plan.fallback;
+      }
     }
-    // Chat APIs expect the conversation to open with a user turn.
-    while (transcript[0]?.role === 'assistant') transcript.shift();
-    return transcript;
+    const images = new Map<string, ChatImage>();
+    const withImages = recent.filter((m) => m.attachments.length).map((m) => m.id);
+    for (const a of this.attachments.forMessages(withImages)) images.set(a.id, { mime: a.mime, data: Buffer.from(a.data).toString('base64') });
+    return { history: toTranscript(agent, recent, images), summary, usage };
+  }
+
+  private async summarize(
+    agent: Agent,
+    provider: ChatProvider,
+    previous: ConversationSummary | null,
+    older: Message[],
+    runId: string,
+    conversationId: string,
+    signal: AbortSignal
+  ): Promise<{ summary: ConversationSummary; usage: TokenUsage | null }> {
+    let step = this.toolCalls.start({
+      runId,
+      iteration: 0,
+      name: 'summarize',
+      target: `${older.length} earlier ${older.length === 1 ? 'message' : 'messages'}`,
+      input: {}
+    });
+    this.events.emit({ type: 'run.step', conversationId, step });
+    const started = performance.now();
+    const finish = (ok: boolean, detail: string) => {
+      step = this.toolCalls.finish(step, { ok, detail, durationMs: Math.round(performance.now() - started) });
+      this.events.emit({ type: 'run.step', conversationId, step });
+    };
+    try {
+      const result = await provider.chat({
+        model: agent.model,
+        system: SUMMARY_SYSTEM,
+        messages: [{ role: 'user', content: summaryInput(previous?.content ?? null, older) }],
+        signal,
+        onText: () => {}
+      });
+      const content = result.text.trim();
+      if (!content || result.stopReason === 'refusal') throw new ProviderError('The model returned no summary.');
+      const summary = this.summaries.create({
+        conversationId,
+        content,
+        messageCount: (previous?.messageCount ?? 0) + older.length,
+        throughMessageId: older.at(-1)!.id,
+        agentName: agent.name,
+        model: agent.model
+      });
+      finish(true, `Summarized ${summary.messageCount} messages in ${content.length} characters.`);
+      this.events.emit({ type: 'summary.changed', conversationId });
+      return { summary, usage: result.usage };
+    } catch (error) {
+      finish(false, signal.aborted ? 'Stopped.' : `Left out instead: ${describeError(error)}`);
+      throw error;
+    }
   }
 
   /** Stops a run; its partial reply is kept and marked cancelled. Returns false if not running. */

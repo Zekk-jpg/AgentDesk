@@ -1,10 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ApprovalMode, Conversation, Message, Workspace } from '../../shared/domain';
+import type { ApprovalMode, Conversation, ConversationSummary, ImageMime, Message, Workspace } from '../../shared/domain';
 import { transaction, type Db } from '../db/sqlite';
+import { AttachmentRepository } from '../repositories/attachmentRepository';
 import { ConversationRepository } from '../repositories/conversationRepository';
 import { MessageRepository, type MessagePage } from '../repositories/messageRepository';
+import { SummaryRepository } from '../repositories/summaryRepository';
 import { WorkspaceRepository } from '../repositories/workspaceRepository';
+import { checkImages, type ImageInput } from './attachments';
 import { UserError } from './errors';
 import type { EventSink } from './events';
 
@@ -42,6 +45,8 @@ export class AppServices {
   readonly workspaces: WorkspaceRepository;
   readonly conversations: ConversationRepository;
   readonly messages: MessageRepository;
+  private readonly attachments: AttachmentRepository;
+  private readonly summaries: SummaryRepository;
 
   constructor(
     private readonly db: Db,
@@ -51,6 +56,20 @@ export class AppServices {
     this.workspaces = new WorkspaceRepository(db);
     this.conversations = new ConversationRepository(db);
     this.messages = new MessageRepository(db);
+    this.attachments = new AttachmentRepository(db);
+    this.summaries = new SummaryRepository(db);
+  }
+
+  /** An attached image's bytes, for display. */
+  attachment(id: string): { mime: ImageMime; data: Uint8Array } {
+    const stored = this.attachments.get(id);
+    if (!stored) throw new UserError('Image not found.');
+    return { mime: stored.mime, data: stored.data };
+  }
+
+  /** The summary agents get of a long conversation's older messages, if one was needed. */
+  summary(conversationId: string): ConversationSummary | null {
+    return this.summaries.latest(conversationId);
   }
 
   // ---- workspaces --------------------------------------------------------------------------
@@ -128,15 +147,17 @@ export class AppServices {
     return this.messages.list(conversationId, options);
   }
 
-  sendUserMessage(conversationId: string, content: string): Message {
+  sendUserMessage(conversationId: string, content: string, images: ImageInput[] = []): Message {
     const text = content.trim();
-    if (!text) throw new UserError('Message cannot be empty.');
+    const checked = checkImages(images);
+    if (!text && checked.length === 0) throw new UserError('Message cannot be empty.');
     if (text.length > MAX_MESSAGE_LENGTH) throw new UserError('Message is too long.');
     const conversation = this.conversations.get(conversationId);
     if (!conversation) throw new UserError('Conversation not found.');
 
     const message = transaction(this.db, () => {
       const created = this.messages.create({ conversationId, authorKind: 'user', content: text });
+      created.attachments = this.attachments.createAll(created.id, checked);
       this.conversations.touch(conversationId);
       return created;
     });

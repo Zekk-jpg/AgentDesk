@@ -204,6 +204,41 @@ export const migrations: readonly Migration[] = [
         UNIQUE (workspace_id, number)
       );
     `
+  },
+  {
+    id: 6,
+    name: 'local_servers_summaries_attachments',
+    sql: `
+      -- A shell command that starts the provider's local model server when it is needed.
+      ALTER TABLE providers ADD COLUMN start_command TEXT;
+
+      -- Images attached to a message, kept in the database with it.
+      CREATE TABLE attachments (
+        id         TEXT PRIMARY KEY,
+        message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+        position   INTEGER NOT NULL,
+        name       TEXT NOT NULL,
+        mime       TEXT NOT NULL,
+        size       INTEGER NOT NULL,
+        data       BLOB NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_attachments_message ON attachments(message_id, position);
+
+      -- Older parts of long conversations, summarized; the newest row is the one in use. It
+      -- covers every message up to and including through_message_id.
+      CREATE TABLE conversation_summaries (
+        id                 TEXT PRIMARY KEY,
+        conversation_id    TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        through_message_id TEXT NOT NULL,
+        message_count      INTEGER NOT NULL,
+        content            TEXT NOT NULL,
+        agent_name         TEXT,
+        model              TEXT,
+        created_at         TEXT NOT NULL
+      );
+      CREATE INDEX idx_conversation_summaries_conversation ON conversation_summaries(conversation_id);
+    `
   }
 ];
 

@@ -13,6 +13,9 @@ import type {
   ChangeSet,
   ChangeSetDetail,
   Conversation,
+  ConversationSummary,
+  ImageMime,
+  LocalServerStatus,
   Message,
   Provider,
   ProviderKind,
@@ -43,6 +46,14 @@ export interface NewProvider {
   name: string;
   baseUrl?: string | null;
   apiKey?: string | null;
+  /** Shell command that starts a local model server (OpenAI-compatible providers only). */
+  startCommand?: string | null;
+}
+
+/** An image to attach to a message. */
+export interface ImageUpload {
+  name: string;
+  data: Uint8Array;
 }
 
 export interface AgentInput {
@@ -84,11 +95,15 @@ export interface AgentDeskApi {
     create(workspaceId: string, title: string): Promise<Conversation>;
     rename(id: string, title: string): Promise<Conversation>;
     delete(id: string): Promise<void>;
+    /** What agents are given instead of the conversation's older messages, if anything. */
+    summary(id: string): Promise<ConversationSummary | null>;
   };
   messages: {
     list(conversationId: string, options?: { limit?: number; beforeId?: string }): Promise<MessagePage>;
     /** Stores a user message; mentioned agents (or the conversation's only agent) start replying. */
-    send(conversationId: string, content: string): Promise<Message>;
+    send(conversationId: string, content: string, images?: ImageUpload[]): Promise<Message>;
+    /** An attached image's bytes. */
+    image(attachmentId: string): Promise<{ mime: ImageMime; data: Uint8Array }>;
   };
   /**
    * AI providers. API keys can be stored, replaced and removed from the UI but never read
@@ -97,12 +112,20 @@ export interface AgentDeskApi {
   providers: {
     list(): Promise<Provider[]>;
     create(input: NewProvider): Promise<Provider>;
-    update(id: string, changes: { name?: string; baseUrl?: string | null }): Promise<Provider>;
+    update(id: string, changes: { name?: string; baseUrl?: string | null; startCommand?: string | null }): Promise<Provider>;
     /** Pass null to remove the stored key. */
     setApiKey(id: string, apiKey: string | null): Promise<Provider>;
     remove(id: string): Promise<void>;
     /** The provider's models; also a connection test. */
     listModels(id: string): Promise<string[]>;
+    /** Local servers of providers with a start command. */
+    servers(): Promise<LocalServerStatus[]>;
+    /** Runs the start command (unless the server already answers) and waits until it answers. */
+    startServer(id: string): Promise<LocalServerStatus>;
+    /** Stops a server AgentDesk started. */
+    stopServer(id: string): Promise<void>;
+    /** Recent output of a server AgentDesk started. */
+    serverLog(id: string): Promise<string>;
   };
   agents: {
     list(): Promise<Agent[]>;
@@ -157,6 +180,12 @@ export const IpcChannel = {
   conversationsDelete: 'conversations:delete',
   messagesList: 'messages:list',
   messagesSend: 'messages:send',
+  messagesImage: 'messages:image',
+  conversationsSummary: 'conversations:summary',
+  providersServers: 'providers:servers',
+  providersStartServer: 'providers:start-server',
+  providersStopServer: 'providers:stop-server',
+  providersServerLog: 'providers:server-log',
   providersList: 'providers:list',
   providersCreate: 'providers:create',
   providersUpdate: 'providers:update',

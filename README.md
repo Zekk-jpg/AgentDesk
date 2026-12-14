@@ -52,7 +52,8 @@ src/
     services/          application logic (no Electron imports, unit-tested): workspaces,
                        providers, agents, the agent runner (routing, tool loop, streaming,
                        cancel, agent-to-agent hand-over), change sets (apply / reject /
-                       revert, conflicts) and the task board
+                       revert, conflicts), the task board, conversation context and
+                       summaries, image checks and local model servers
     secrets/           OS-encrypted secret store (Electron safeStorage)
   preload/index.ts     sandboxed bridge: exposes window.agentDesk
   renderer/            React UI (no Node access); data via TanStack Query + events

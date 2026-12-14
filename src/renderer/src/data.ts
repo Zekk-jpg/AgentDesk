@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import {
   useInfiniteQuery,
   useQuery,
@@ -7,7 +7,7 @@ import {
   type QueryClient
 } from '@tanstack/react-query';
 import type { MessagePage } from '../../shared/api';
-import type { Agent, AppEvent, Conversation, Message, ToolStep, Workspace } from '../../shared/domain';
+import type { Agent, AppEvent, Conversation, LocalServerStatus, Message, ToolStep, Workspace } from '../../shared/domain';
 
 const api = () => window.agentDesk;
 
@@ -21,7 +21,9 @@ export const keys = {
   changeSets: (workspaceId: string) => ['change-sets', workspaceId] as const,
   changeSet: (id: string) => ['change-set', id] as const,
   steps: (runId: string) => ['steps', runId] as const,
-  tasks: (workspaceId: string) => ['tasks', workspaceId] as const
+  tasks: (workspaceId: string) => ['tasks', workspaceId] as const,
+  summary: (conversationId: string) => ['summary', conversationId] as const,
+  servers: ['local-servers'] as const
 };
 
 const PAGE_SIZE = 100;
@@ -57,6 +59,31 @@ export const useRunSteps = (runId: string | null) =>
 
 export const useTasks = (workspaceId: string) =>
   useQuery({ queryKey: keys.tasks(workspaceId), queryFn: () => api().tasks.list(workspaceId) });
+
+/** What agents get instead of a long conversation's older messages. */
+export const useSummary = (conversationId: string) =>
+  useQuery({ queryKey: keys.summary(conversationId), queryFn: () => api().conversations.summary(conversationId) });
+
+/** Local model servers; kept current by local_server.changed events. */
+export const useLocalServers = () => useQuery({ queryKey: keys.servers, queryFn: () => api().providers.servers() });
+
+/** An attached image as an object URL (the CSP allows blob: images), freed when unused. */
+export function useImageUrl(attachmentId: string): string | null {
+  const image = useQuery({
+    queryKey: ['image', attachmentId],
+    queryFn: () => api().messages.image(attachmentId),
+    staleTime: Infinity,
+    gcTime: 60_000
+  });
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!image.data) return;
+    const objectUrl = URL.createObjectURL(new Blob([image.data.data as Uint8Array<ArrayBuffer>], { type: image.data.mime }));
+    setUrl(objectUrl);
+    return () => URL.revokeObjectURL(objectUrl);
+  }, [image.data]);
+  return url;
+}
 
 /** Pages are newest-first: pages[0] holds the latest messages, later pages go back in time. */
 export const useMessages = (conversationId: string) =>
@@ -135,10 +162,21 @@ function applyEvent(client: QueryClient, event: AppEvent): void {
       void client.invalidateQueries({ queryKey: keys.changeSets(event.workspaceId) });
       void client.invalidateQueries({ queryKey: keys.changeSet(event.changeSetId) });
       break;
+    case 'summary.changed':
+      void client.invalidateQueries({ queryKey: keys.summary(event.conversationId) });
+      break;
+    case 'local_server.changed':
+      client.setQueryData<LocalServerStatus[]>(keys.servers, (list) =>
+        list?.some((s) => s.providerId === event.status.providerId)
+          ? list.map((s) => (s.providerId === event.status.providerId ? event.status : s))
+          : [...(list ?? []), event.status]
+      );
+      break;
     case 'tasks.changed':
       void client.invalidateQueries({ queryKey: keys.tasks(event.workspaceId) });
       break;
     case 'providers.changed':
+      void client.invalidateQueries({ queryKey: keys.servers });
       void client.invalidateQueries({ queryKey: keys.providers });
       break;
     case 'agents.changed':

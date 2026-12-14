@@ -20,11 +20,13 @@ const api: AgentDeskApi = {
     list: (workspaceId) => invoke(IpcChannel.conversationsList, workspaceId),
     create: (workspaceId, title) => invoke(IpcChannel.conversationsCreate, workspaceId, title),
     rename: (id, title) => invoke(IpcChannel.conversationsRename, id, title),
-    delete: (id) => invoke(IpcChannel.conversationsDelete, id)
+    delete: (id) => invoke(IpcChannel.conversationsDelete, id),
+    summary: (id) => invoke(IpcChannel.conversationsSummary, id)
   },
   messages: {
     list: (conversationId, options) => invoke(IpcChannel.messagesList, conversationId, options),
-    send: (conversationId, content) => invoke(IpcChannel.messagesSend, conversationId, content)
+    send: (conversationId, content, images) => invoke(IpcChannel.messagesSend, conversationId, content, images ?? []),
+    image: (attachmentId) => invoke(IpcChannel.messagesImage, attachmentId)
   },
   providers: {
     list: () => invoke(IpcChannel.providersList),
@@ -32,7 +34,11 @@ const api: AgentDeskApi = {
     update: (id, changes) => invoke(IpcChannel.providersUpdate, id, changes),
     setApiKey: (id, apiKey) => invoke(IpcChannel.providersSetApiKey, id, apiKey),
     remove: (id) => invoke(IpcChannel.providersRemove, id),
-    listModels: (id) => invoke(IpcChannel.providersListModels, id)
+    listModels: (id) => invoke(IpcChannel.providersListModels, id),
+    servers: () => invoke(IpcChannel.providersServers),
+    startServer: (id) => invoke(IpcChannel.providersStartServer, id),
+    stopServer: (id) => invoke(IpcChannel.providersStopServer, id),
+    serverLog: (id) => invoke(IpcChannel.providersServerLog, id)
   },
   agents: {
     list: () => invoke(IpcChannel.agentsList),

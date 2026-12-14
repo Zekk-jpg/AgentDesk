@@ -668,6 +668,122 @@ describe('tasks', () => {
   });
 });
 
+describe('long conversations', () => {
+  const longRunner = () => {
+    runner = new AgentRunner(db, events, providers, changeSets, tasks, { flushIntervalMs: 1, contextChars: 400, contextMessages: 50 });
+  };
+  /** Replies "ok"; answers summary requests with a summary naming how many lines it was given. */
+  const withSummaries: Script = async (request) => {
+    if (request.system.startsWith('You summarize')) {
+      const lines = (request.messages[0] as { content: string }).content.match(/^\[(User|@\w+)\]:/gm) ?? [];
+      request.onText(`SUMMARY of ${lines.length}`);
+      return { stopReason: 'end', usage: { inputTokens: 100, outputTokens: 5 } };
+    }
+    request.onText('ok');
+    return { stopReason: 'end', usage: { inputTokens: 10, outputTokens: 1 } };
+  };
+
+  it('summarizes older messages once they outgrow the context, then builds on the summary', async () => {
+    longRunner();
+    await makeAgent('coder');
+    fake.script = withSummaries;
+    for (let i = 1; i <= 6; i++) await say(`@coder message ${i} ${'x'.repeat(60)}`);
+    // 12 messages of ~70 characters: the first summary came once they passed 400.
+    const summaries = fake.requests.filter((r) => r.system.startsWith('You summarize'));
+    expect(summaries.length).toBeGreaterThanOrEqual(1);
+    const summary = app.summary(conversationId)!;
+    expect(summary.content).toMatch(/^SUMMARY of \d+$/);
+    expect(events.events).toContainEqual({ type: 'summary.changed', conversationId });
+
+    const last = fake.requests.at(-1)!;
+    expect(last.system).toContain(`Summary of the earlier part of this conversation (those messages are not shown):\n${summary.content}`);
+    // What is sent fits half the budget after summarizing, and starts right after the summary.
+    const sent = JSON.stringify(last.messages);
+    expect(sent).toContain('message 6');
+    expect(sent).not.toContain('message 1 ');
+    // A later summary folds the previous one in.
+    if (summaries.length > 1) expect((summaries[1]!.messages[0] as { content: string }).content).toContain('Summary of the conversation so far:\nSUMMARY of');
+    // The summarizing shows as a step of the run, and its tokens count.
+    const run = agentMessages().find((m) => runner.steps(m.runId!).some((s) => s.name === 'summarize'))!;
+    expect(runner.steps(run.runId!)[0]).toMatchObject({ name: 'summarize', status: 'ok', iteration: 0 });
+    expect(run.usage!.inputTokens).toBe(110);
+  });
+
+  it('leaves older messages out if summarizing fails', async () => {
+    longRunner();
+    await makeAgent('coder');
+    fake.script = async (request) => {
+      if (request.system.startsWith('You summarize')) throw new ProviderError('Rate limited.');
+      request.onText('ok');
+      return { stopReason: 'end' };
+    };
+    for (let i = 1; i <= 7; i++) await say(`@coder message ${i} ${'x'.repeat(60)}`);
+    expect(agentMessages().every((m) => m.status === 'complete')).toBe(true);
+    expect(app.summary(conversationId)).toBeNull();
+    const last = fake.requests.at(-1)!;
+    expect(JSON.stringify(last.messages)).not.toContain('message 1 ');
+    const failed = agentMessages().flatMap((m) => runner.steps(m.runId!)).find((s) => s.name === 'summarize')!;
+    expect(failed).toMatchObject({ status: 'error', detail: 'Left out instead: Rate limited.' });
+  });
+});
+
+describe('images', () => {
+  const png = (n: number) => new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, n]);
+
+  it('stores attached images and sends them to the model', async () => {
+    await makeAgent('vision');
+    const sent = app.sendUserMessage(conversationId, '@vision what is this?', [{ name: 'shot.png', data: png(1) }]);
+    await runner.idle();
+    expect(sent.attachments).toEqual([{ id: expect.any(String), name: 'shot.png', mime: 'image/png', size: 9 }]);
+    expect(app.listMessages(conversationId).messages[0]!.attachments).toEqual(sent.attachments);
+    expect(app.attachment(sent.attachments[0]!.id)).toEqual({ mime: 'image/png', data: png(1) });
+    expect(fake.requests[0]!.messages).toEqual([
+      { role: 'user', content: '@vision what is this?', images: [{ mime: 'image/png', data: Buffer.from(png(1)).toString('base64') }] }
+    ]);
+  });
+
+  it('accepts a message with only an image, and checks what it is given', async () => {
+    const agent = await makeAgent('vision');
+    agentService.addMember(conversationId, agent.id);
+    expect(app.sendUserMessage(conversationId, '  ', [{ name: 'a.png', data: png(2) }]).content).toBe('');
+    expect(() => app.sendUserMessage(conversationId, 'hi', [{ name: 'notes.txt', data: new TextEncoder().encode('hello') }])).toThrow(
+      'notes.txt is not a PNG, JPEG, GIF or WebP image.'
+    );
+    expect(() => app.sendUserMessage(conversationId, 'hi', Array.from({ length: 5 }, (_, i) => ({ name: `${i}.png`, data: png(i) })))).toThrow(
+      'Attach at most 4 images'
+    );
+    expect(() => app.sendUserMessage(conversationId, '', [])).toThrow('Message cannot be empty.');
+    await runner.idle();
+  });
+
+  it('sends only the newest images and names the older ones', async () => {
+    await makeAgent('vision');
+    for (let i = 0; i < 4; i++) {
+      app.sendUserMessage(conversationId, `@vision look ${i}`, [
+        { name: `a${i}.png`, data: png(i) },
+        { name: `b${i}.png`, data: png(i + 10) }
+      ]);
+      await runner.idle();
+    }
+    const messages = fake.requests.at(-1)!.messages as { role: string; content: string; images?: unknown[] }[];
+    expect(messages.flatMap((m) => m.images ?? [])).toHaveLength(6);
+    expect(messages[0]!.content).toBe('[images: a0.png, b0.png]\n@vision look 0');
+    expect(messages[0]!.images).toBeUndefined();
+  });
+
+  it('hints that a model may not read images when the request fails', async () => {
+    await makeAgent('vision');
+    fake.script = async () => {
+      throw new ProviderError('Bad request: invalid content type image_url.');
+    };
+    app.sendUserMessage(conversationId, '@vision see', [{ name: 'a.png', data: png(1) }]);
+    await runner.idle();
+    expect(agentMessages()[0]!.error).toBe(
+      'Bad request: invalid content type image_url. (If this model cannot read images, ask an agent with a vision model.)'
+    );
+  });
+});
+
 describe('agent settings', () => {
   it('validates names and keeps them unique regardless of case', async () => {
     await makeAgent('coder');

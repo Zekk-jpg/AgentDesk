@@ -35,6 +35,8 @@ export interface Provider {
   baseUrl: string | null;
   /** Whether an API key is stored. The key itself never leaves the main process. */
   hasApiKey: boolean;
+  /** Shell command that starts a local model server for this provider when it is needed. */
+  startCommand: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -84,7 +86,49 @@ export interface Message {
   usage: TokenUsage | null;
   /** The change set holding the file changes this reply made, if any. */
   changeSetId: string | null;
+  /** Images attached to the message (their bytes are fetched separately). */
+  attachments: AttachmentInfo[];
   createdAt: string;
+}
+
+export type ImageMime = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
+
+export interface AttachmentInfo {
+  id: string;
+  name: string;
+  mime: ImageMime;
+  /** Bytes. */
+  size: number;
+}
+
+/** The older part of a long conversation, summarized for the agents. */
+export interface ConversationSummary {
+  id: string;
+  conversationId: string;
+  content: string;
+  /** How many messages it covers, earlier summaries included. */
+  messageCount: number;
+  throughMessageId: string;
+  agentName: string | null;
+  model: string | null;
+  createdAt: string;
+}
+
+/**
+ * A provider's local model server, as AgentDesk sees it:
+ * - `stopped`: not answering, and not started by AgentDesk;
+ * - `starting`: AgentDesk ran the start command and is waiting for it to answer;
+ * - `running`: answering (started by AgentDesk or not; see `ownedByApp`);
+ * - `failed`: the start command exited or did not answer in time (see `error`).
+ */
+export type LocalServerState = 'stopped' | 'starting' | 'running' | 'failed';
+
+export interface LocalServerStatus {
+  providerId: string;
+  state: LocalServerState;
+  /** Whether AgentDesk started it (and so stops it when quitting). */
+  ownedByApp: boolean;
+  error: string | null;
 }
 
 /** One tool call an agent made while writing a reply. */
@@ -171,5 +215,7 @@ export type AppEvent =
   | { type: 'run.step'; conversationId: string; step: ToolStep }
   | { type: 'change_set.changed'; workspaceId: string; changeSetId: string }
   | { type: 'tasks.changed'; workspaceId: string }
+  | { type: 'summary.changed'; conversationId: string }
+  | { type: 'local_server.changed'; status: LocalServerStatus }
   | { type: 'providers.changed' }
   | { type: 'agents.changed' };

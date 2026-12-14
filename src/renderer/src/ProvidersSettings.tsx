@@ -1,6 +1,8 @@
 import { useState, type FormEvent } from 'react';
-import type { Provider, ProviderKind } from '../../shared/domain';
-import { errorText, useProviders } from './data';
+import type { LocalServerState, Provider, ProviderKind } from '../../shared/domain';
+import { errorText, useLocalServers, useProviders } from './data';
+
+const START_COMMAND_HINT = 'e.g. ollama serve · vllm serve Qwen/Qwen2.5-7B-Instruct --port 8000';
 
 interface Preset {
   id: string;
@@ -58,6 +60,7 @@ function NewProviderForm({ onDone }: { onDone(): void }) {
   const [name, setName] = useState(preset.label);
   const [baseUrl, setBaseUrl] = useState('');
   const [apiKey, setApiKey] = useState('');
+  const [startCommand, setStartCommand] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -77,7 +80,8 @@ function NewProviderForm({ onDone }: { onDone(): void }) {
         kind: preset.kind,
         name,
         baseUrl: preset.editableUrl ? baseUrl : preset.baseUrl,
-        apiKey: apiKey.trim() || null
+        apiKey: apiKey.trim() || null,
+        ...(preset.editableUrl && { startCommand: startCommand.trim() || null })
       });
       onDone();
     } catch (err) {
@@ -112,6 +116,15 @@ function NewProviderForm({ onDone }: { onDone(): void }) {
             placeholder="http://localhost:11434/v1  (Ollama) · http://localhost:8000/v1  (vLLM)"
             spellCheck={false}
           />
+        </label>
+      )}
+      {preset.editableUrl && (
+        <label>
+          Start command (optional)
+          <input value={startCommand} onChange={(e) => setStartCommand(e.target.value)} placeholder={START_COMMAND_HINT} spellCheck={false} />
+          <span className="muted small">
+            Run when an agent needs this provider and the server isn't answering. AgentDesk stops servers it started when it quits.
+          </span>
         </label>
       )}
       <label>
@@ -215,6 +228,86 @@ function ProviderRow({ provider }: { provider: Provider }) {
         </button>
       </form>
       {status && <p className={status.ok ? 'ok-text small' : 'error small'}>{status.text}</p>}
+      {provider.kind === 'openai-compatible' && <LocalServer provider={provider} />}
+    </div>
+  );
+}
+
+const STATE_LABEL: Record<LocalServerState, string> = {
+  stopped: 'Not running',
+  starting: 'Starting…',
+  running: 'Running',
+  failed: 'Failed to start'
+};
+
+/** The start command of a local provider, and its server's state. */
+function LocalServer({ provider }: { provider: Provider }) {
+  const servers = useLocalServers();
+  const server = servers.data?.find((s) => s.providerId === provider.id);
+  const [command, setCommand] = useState(provider.startCommand ?? '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [log, setLog] = useState<string | null>(null);
+  const changed = command.trim() !== (provider.startCommand ?? '');
+
+  const run = async (action: () => Promise<unknown>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await action();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const save = (event: FormEvent) => {
+    event.preventDefault();
+    void run(() => window.agentDesk.providers.update(provider.id, { startCommand: command.trim() || null }));
+  };
+
+  const showLog = () => void run(async () => setLog(await window.agentDesk.providers.serverLog(provider.id)));
+
+  return (
+    <div className="local-server">
+      <form className="key-row" onSubmit={save}>
+        <input
+          value={command}
+          onChange={(e) => setCommand(e.target.value)}
+          placeholder={`Start command (optional), ${START_COMMAND_HINT}`}
+          spellCheck={false}
+          aria-label={`${provider.name} start command`}
+          disabled={busy}
+        />
+        <button type="submit" className="secondary" disabled={busy || !changed}>
+          Save command
+        </button>
+      </form>
+      {provider.startCommand && (
+        <div className="server-row">
+          <span className={`badge server-${server?.state ?? 'stopped'}`} aria-live="polite">
+            {STATE_LABEL[server?.state ?? 'stopped']}
+            {server?.state === 'running' && !server.ownedByApp && ' (started outside AgentDesk)'}
+          </span>
+          {server?.state !== 'running' && server?.state !== 'starting' && (
+            <button type="button" className="secondary small-btn" disabled={busy} onClick={() => void run(() => window.agentDesk.providers.startServer(provider.id))}>
+              Start
+            </button>
+          )}
+          {server?.ownedByApp && (
+            <button type="button" className="secondary small-btn" disabled={busy && server.state !== 'starting'} onClick={() => void run(() => window.agentDesk.providers.stopServer(provider.id))}>
+              Stop
+            </button>
+          )}
+          <button type="button" className="link-btn small" onClick={log === null ? showLog : () => setLog(null)}>
+            {log === null ? 'Show output' : 'Hide output'}
+          </button>
+        </div>
+      )}
+      {server?.state === 'failed' && server.error && <p className="error small">{server.error}</p>}
+      {error && server?.state !== 'failed' && <p className="error small">{error}</p>}
+      {log !== null && <pre className="server-log small">{log || 'No output yet. Output appears here once AgentDesk has started the server.'}</pre>}
     </div>
   );
 }

@@ -11,6 +11,7 @@ import { AgentRunner } from './services/agentRunner';
 import { AgentService } from './services/agentService';
 import { AppServices } from './services/appServices';
 import { ChangeSetService } from './services/changeSetService';
+import { LocalServerManager } from './services/localServers';
 import { ProviderService } from './services/providerService';
 import { TaskService } from './services/taskService';
 import type { EventSink } from './services/events';
@@ -87,6 +88,7 @@ function createMainWindow(): BrowserWindow {
 
 let db: Db | undefined;
 let runner: AgentRunner | undefined;
+let localServers: LocalServerManager | undefined;
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -103,7 +105,8 @@ if (!app.requestSingleInstanceLock()) {
     const dataDir = app.getPath('userData');
     db = openDatabase(dataDir);
     const secrets = new SecretStore(path.join(dataDir, 'secrets.json'), electronEncryptor);
-    const providers = new ProviderService(db, secrets, broadcast, createProvider);
+    localServers = new LocalServerManager(broadcast);
+    const providers = new ProviderService(db, secrets, broadcast, createProvider, localServers);
     const agents = new AgentService(db, broadcast);
     const changeSets = new ChangeSetService(db, broadcast);
     const tasks = new TaskService(db, broadcast);
@@ -132,6 +135,8 @@ if (!app.requestSingleInstanceLock()) {
   app.on('will-quit', () => {
     // Replies still streaming are marked interrupted at the next start.
     runner?.shutdown();
+    // Model servers AgentDesk started go with it; ones the user started keep running.
+    localServers?.stopAll();
     db?.close();
     db = undefined;
   });

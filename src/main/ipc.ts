@@ -27,6 +27,7 @@ const approvalMode = z.enum(['approval', 'auto']);
 const providerKind = z.enum(['anthropic', 'openai', 'openai-compatible']);
 const baseUrl = z.string().max(2000).nullable();
 const apiKey = z.string().max(16_384);
+const startCommand = z.string().max(2000).nullable();
 const agentFields = z
   .object({
     name: z.string().max(100),
@@ -138,6 +139,7 @@ export function registerIpc(deps: IpcDeps): void {
   handle(IpcChannel.conversationsDelete, z.tuple([id]), ([conversationId]) =>
     services.deleteConversation(conversationId)
   );
+  handle(IpcChannel.conversationsSummary, z.tuple([id]), ([conversationId]) => services.summary(conversationId));
 
   // ---- messages ----
   handle(
@@ -145,20 +147,38 @@ export function registerIpc(deps: IpcDeps): void {
     z.tuple([id, z.object({ limit: z.number().int().min(1).max(500).optional(), beforeId: id.optional() }).strict().optional()]),
     ([conversationId, options]) => services.listMessages(conversationId, options)
   );
-  handle(IpcChannel.messagesSend, z.tuple([id, z.string().max(200_000)]), ([conversationId, content]) =>
-    services.sendUserMessage(conversationId, content)
+  const imageUpload = z
+    .object({
+      name: z.string().max(1000),
+      // The service checks the real limit and type; this only bounds what is accepted at all.
+      data: z.instanceof(Uint8Array).refine((d) => d.byteLength <= 8 * 1024 * 1024, 'Image too large')
+    })
+    .strict();
+  handle(IpcChannel.messagesSend, z.tuple([id, z.string().max(200_000), z.array(imageUpload).max(10)]), ([conversationId, content, images]) =>
+    services.sendUserMessage(conversationId, content, images)
   );
+  handle(IpcChannel.messagesImage, z.tuple([id]), ([attachmentId]) => services.attachment(attachmentId));
 
   // ---- providers (API keys go in, never out) ----
   handle(IpcChannel.providersList, z.tuple([]), () => providers.list());
   handle(
     IpcChannel.providersCreate,
-    z.tuple([z.object({ kind: providerKind, name: z.string().max(500), baseUrl: baseUrl.optional(), apiKey: apiKey.nullable().optional() }).strict()]),
+    z.tuple([
+      z
+        .object({
+          kind: providerKind,
+          name: z.string().max(500),
+          baseUrl: baseUrl.optional(),
+          apiKey: apiKey.nullable().optional(),
+          startCommand: startCommand.optional()
+        })
+        .strict()
+    ]),
     ([input]) => providers.create(input)
   );
   handle(
     IpcChannel.providersUpdate,
-    z.tuple([id, z.object({ name: z.string().max(500).optional(), baseUrl: baseUrl.optional() }).strict()]),
+    z.tuple([id, z.object({ name: z.string().max(500).optional(), baseUrl: baseUrl.optional(), startCommand: startCommand.optional() }).strict()]),
     ([providerId, changes]) => providers.update(providerId, changes)
   );
   handle(IpcChannel.providersSetApiKey, z.tuple([id, apiKey.nullable()]), ([providerId, key]) =>
@@ -166,6 +186,10 @@ export function registerIpc(deps: IpcDeps): void {
   );
   handle(IpcChannel.providersRemove, z.tuple([id]), ([providerId]) => providers.remove(providerId));
   handle(IpcChannel.providersListModels, z.tuple([id]), ([providerId]) => providers.listModels(providerId));
+  handle(IpcChannel.providersServers, z.tuple([]), () => providers.serverStatuses());
+  handle(IpcChannel.providersStartServer, z.tuple([id]), ([providerId]) => providers.startServer(providerId));
+  handle(IpcChannel.providersStopServer, z.tuple([id]), ([providerId]) => providers.stopServer(providerId));
+  handle(IpcChannel.providersServerLog, z.tuple([id]), ([providerId]) => providers.serverLog(providerId));
 
   // ---- agents ----
   handle(IpcChannel.agentsList, z.tuple([]), () => agents.list());

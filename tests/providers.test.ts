@@ -163,6 +163,21 @@ describe('Anthropic adapter', () => {
     expect(call!.body).not.toHaveProperty('fallbacks');
   });
 
+  it('sends images before the text of a user turn', async () => {
+    const { fetchFn, calls } = fakeFetch(() => sse(anthropicStream('claude-haiku-4-5', 'end_turn')));
+    const provider = createProvider({ kind: 'anthropic', baseUrl: null, apiKey: 'sk-ant-test', fetch: fetchFn });
+    await provider.chat({ ...request('claude-haiku-4-5'), messages: [{ role: 'user', content: 'What is this?', images: [{ mime: 'image/png', data: 'AAAA' }] }] });
+    expect(calls[0]!.body!.messages).toEqual([
+      {
+        role: 'user',
+        content: [
+          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
+          { type: 'text', text: 'What is this?' }
+        ]
+      }
+    ]);
+  });
+
   it('asks for server-side refusal fallbacks on models that support them', async () => {
     const { fetchFn, calls } = fakeFetch(() => sse(anthropicStream('claude-opus-5-5', 'refusal')));
     const provider = createProvider({ kind: 'anthropic', baseUrl: null, apiKey: 'k', fetch: fetchFn });
@@ -240,6 +255,16 @@ describe('OpenAI-compatible adapter', () => {
         { role: 'system', content: 'Be brief.' },
         { role: 'user', content: 'Hi' }
       ]
+    });
+  });
+
+  it('sends images as data URLs', async () => {
+    const { fetchFn, calls } = fakeFetch(() => sse(stream));
+    const provider = createProvider({ kind: 'openai-compatible', baseUrl: 'http://localhost:11434/v1', apiKey: null, fetch: fetchFn });
+    await provider.chat({ ...request('llava'), messages: [{ role: 'user', content: '', images: [{ mime: 'image/jpeg', data: 'BBBB' }] }] });
+    expect((calls[0]!.body!.messages as unknown[])[1]).toEqual({
+      role: 'user',
+      content: [{ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,BBBB' } }]
     });
   });
 

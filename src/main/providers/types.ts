@@ -1,4 +1,4 @@
-import type { ProviderKind, TokenUsage } from '../../shared/domain';
+import type { ImageMime, ProviderKind, TokenUsage } from '../../shared/domain';
 
 export interface ToolSpec {
   name: string;
@@ -20,13 +20,21 @@ export interface ToolResult {
   isError: boolean;
 }
 
+/** An image sent to the model with a user turn. */
+export interface ChatImage {
+  mime: ImageMime;
+  /** Base64, without a data: prefix. */
+  data: string;
+}
+
 /**
  * A provider-neutral transcript. Within one run it is append-only: assistant turns carry the
  * provider's own data (`providerData`) so adapters can send them back exactly as received,
  * which some APIs require (e.g. Anthropic's thinking blocks).
  */
 export type ChatMessage =
-  | { role: 'user'; content: string }
+  /** Images go before the text, which is where vision models expect them. */
+  | { role: 'user'; content: string; images?: ChatImage[] }
   | { role: 'assistant'; content: string; toolCalls?: ToolCall[]; providerData?: unknown }
   /** Results for the previous assistant turn's tool calls, plus an optional note to the model. */
   | { role: 'tool'; results: ToolResult[]; note?: string };

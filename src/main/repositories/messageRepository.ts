@@ -1,5 +1,5 @@
 import type { MessagePage } from '../../shared/api';
-import type { Message, MessageAuthorKind, MessageStatus } from '../../shared/domain';
+import type { ImageMime, Message, MessageAuthorKind, MessageStatus } from '../../shared/domain';
 import { runNamed, type Db } from '../db/sqlite';
 import { newId, nowIso } from '../db/util';
 
@@ -34,6 +34,7 @@ const toMessage = (row: MessageRow): Message => ({
       ? { inputTokens: row.input_tokens ?? 0, outputTokens: row.output_tokens ?? 0 }
       : null,
   changeSetId: row.change_set_id,
+  attachments: [],
   createdAt: row.created_at
 });
 
@@ -64,24 +65,43 @@ export class MessageRepository {
       .prepare(`${SELECT} WHERE m.conversation_id = ? ${beforeClause} ORDER BY m.rowid DESC LIMIT ?`)
       .all(...params) as unknown as MessageRow[];
     const hasMore = rows.length > limit;
-    return { messages: rows.slice(0, limit).reverse().map(toMessage), hasMore };
+    return { messages: this.withAttachments(rows.slice(0, limit).reverse().map(toMessage)), hasMore };
   }
 
   get(id: string): Message | null {
     const row = this.db.prepare(`${SELECT} WHERE m.id = ?`).get(id) as unknown as MessageRow | undefined;
-    return row ? toMessage(row) : null;
+    return row ? this.withAttachments([toMessage(row)])[0]! : null;
   }
 
-  /** The last `limit` finished messages up to and including `untilId`, oldest first. */
-  recentFinished(conversationId: string, untilId: string, limit: number): Message[] {
+  /**
+   * Finished messages after `afterId` (all, when null) up to and including `untilId`, oldest
+   * first; at most the newest `limit`.
+   */
+  finishedBetween(conversationId: string, afterId: string | null, untilId: string, limit: number): Message[] {
+    const after = afterId ? 'AND m.rowid > (SELECT rowid FROM messages WHERE id = ?)' : '';
+    const params = [conversationId, ...(afterId ? [afterId] : []), untilId, limit];
     const rows = this.db
       .prepare(
-        `${SELECT} WHERE m.conversation_id = ? AND m.status IN ('complete', 'cancelled')
+        `${SELECT} WHERE m.conversation_id = ? AND m.status IN ('complete', 'cancelled') ${after}
            AND m.rowid <= (SELECT rowid FROM messages WHERE id = ?)
          ORDER BY m.rowid DESC LIMIT ?`
       )
-      .all(conversationId, untilId, limit) as unknown as MessageRow[];
-    return rows.reverse().map(toMessage);
+      .all(...params) as unknown as MessageRow[];
+    return this.withAttachments(rows.reverse().map(toMessage));
+  }
+
+  /** Fills in the attachment list of each message. */
+  private withAttachments(messages: Message[]): Message[] {
+    if (messages.length === 0) return messages;
+    const byMessage = new Map(messages.map((m) => [m.id, m]));
+    const rows = this.db
+      .prepare(
+        `SELECT id, message_id, name, mime, size FROM attachments
+         WHERE message_id IN (${messages.map(() => '?').join(', ')}) ORDER BY message_id, position`
+      )
+      .all(...byMessage.keys()) as unknown as { id: string; message_id: string; name: string; mime: ImageMime; size: number }[];
+    for (const row of rows) byMessage.get(row.message_id)?.attachments.push({ id: row.id, name: row.name, mime: row.mime, size: row.size });
+    return messages;
   }
 
   create(input: {
@@ -106,6 +126,7 @@ export class MessageRepository {
       runId: input.runId ?? null,
       usage: null,
       changeSetId: null,
+      attachments: [],
       createdAt: nowIso()
     };
     runNamed(
