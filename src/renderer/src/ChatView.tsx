@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import type { Conversation, Message, Workspace } from '../../shared/domain';
-import { errorText, useMessages } from './data';
+import type { Agent, Conversation, Message, Workspace } from '../../shared/domain';
+import { errorText, useAgents, useMembers, useMessages } from './data';
 
 export function ChatView({ workspace, conversation }: { workspace: Workspace; conversation: Conversation }) {
   return (
     <div className="chat">
       <ChatHeader conversation={conversation} workspace={workspace} />
+      <AgentsBar conversationId={conversation.id} />
       <MessageList conversationId={conversation.id} />
       <Composer conversationId={conversation.id} />
     </div>
@@ -84,13 +85,14 @@ function MessageList({ conversationId }: { conversationId: string }) {
 
   // Pages are newest-first; show oldest at the top.
   const messages = query.data ? query.data.pages.slice().reverse().flatMap((p) => p.messages) : [];
-  const lastId = messages.at(-1)?.id;
+  const last = messages.at(-1);
+  const followKey = `${last?.id}:${last?.content.length}:${last?.status}`;
 
-  // Follow new messages only when the user is already at the bottom.
+  // Follow new messages and streaming text only when the user is already at the bottom.
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && stickToBottom.current) el.scrollTop = el.scrollHeight;
-  }, [lastId]);
+  }, [followKey]);
 
   const onScroll = () => {
     const el = scroller.current;
@@ -106,7 +108,7 @@ function MessageList({ conversationId }: { conversationId: string }) {
       )}
       {query.isError && <p className="error">{errorText(query.error)}</p>}
       {query.isSuccess && messages.length === 0 && (
-        <p className="muted empty-chat">No messages yet. Say hello — agents join in the next phase.</p>
+        <p className="muted empty-chat">No messages yet. Add an agent above, then write to it; with more than one agent, mention who should answer with @name.</p>
       )}
       {messages.map((m) => (
         <MessageItem key={m.id} message={m} />
@@ -115,30 +117,154 @@ function MessageList({ conversationId }: { conversationId: string }) {
   );
 }
 
-const AUTHOR_LABEL: Record<Message['authorKind'], string> = { user: 'You', agent: 'Agent', system: 'System' };
+function AgentsBar({ conversationId }: { conversationId: string }) {
+  const members = useMembers(conversationId);
+  const agents = useAgents();
+  const [error, setError] = useState<string | null>(null);
+  const others = (agents.data ?? []).filter((a) => !members.data?.some((m) => m.id === a.id));
+
+  const act = async (action: () => Promise<void>) => {
+    setError(null);
+    try {
+      await action();
+    } catch (err) {
+      setError(errorText(err));
+    }
+  };
+
+  return (
+    <div className="agents-bar">
+      <span className="muted small">Agents:</span>
+      {members.data?.length === 0 && <span className="muted small">none yet</span>}
+      {members.data?.map((agent) => (
+        <span className="chip" key={agent.id} title={`${agent.description || agent.model}`}>
+          @{agent.name}
+          <button
+            className="chip-x"
+            aria-label={`Remove @${agent.name} from this conversation`}
+            title="Remove from this conversation"
+            onClick={() => void act(() => window.agentDesk.agents.removeMember(conversationId, agent.id))}
+          >
+            ×
+          </button>
+        </span>
+      ))}
+      {others.length > 0 && (
+        <select
+          className="add-agent"
+          value=""
+          aria-label="Add an agent to this conversation"
+          onChange={(e) => {
+            const agentId = e.target.value;
+            if (agentId) void act(() => window.agentDesk.agents.addMember(conversationId, agentId));
+          }}
+        >
+          <option value="">+ Add agent</option>
+          {others.map((a) => (
+            <option key={a.id} value={a.id}>
+              @{a.name}
+            </option>
+          ))}
+        </select>
+      )}
+      {agents.data?.length === 0 && <span className="muted small">Create agents in Settings.</span>}
+      {error && <span className="error small">{error}</span>}
+    </div>
+  );
+}
+
+const formatTokens = (n: number) => n.toLocaleString();
 
 function MessageItem({ message }: { message: Message }) {
   const time = new Date(message.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const author =
+    message.authorKind === 'agent' ? `@${message.authorName ?? 'agent'}` : message.authorKind === 'user' ? 'You' : 'System';
+  const streaming = message.status === 'streaming';
+  const [stopping, setStopping] = useState(false);
+
+  const stop = async () => {
+    if (!message.runId) return;
+    setStopping(true);
+    try {
+      await window.agentDesk.runs.cancel(message.runId);
+    } catch {
+      setStopping(false);
+    }
+  };
+
   return (
-    <article className={`msg msg-${message.authorKind}`}>
+    <article className={`msg msg-${message.authorKind} msg-${message.status}`} aria-busy={streaming}>
       <div className="msg-meta">
-        <span className="msg-author">{AUTHOR_LABEL[message.authorKind]}</span>
+        <span className="msg-author">{author}</span>
         <time dateTime={message.createdAt} title={new Date(message.createdAt).toLocaleString()}>
           {time}
         </time>
+        {streaming && (
+          <>
+            <span className="muted small">{message.content ? 'writing…' : 'thinking…'}</span>
+            <button className="secondary small-btn stop-btn" disabled={stopping} onClick={() => void stop()}>
+              Stop
+            </button>
+          </>
+        )}
       </div>
-      <div className="msg-body">{message.content}</div>
+      {(message.content || streaming) && (
+        <div className="msg-body">
+          {message.content}
+          {streaming && <span className="cursor" aria-hidden="true" />}
+        </div>
+      )}
+      {message.status === 'cancelled' && <p className="muted small msg-note">Stopped.</p>}
+      {message.error && <p className={`small msg-note ${message.status === 'error' ? 'error' : 'muted'}`}>{message.error}</p>}
+      {message.usage && (
+        <p className="muted small msg-usage" title="Tokens used for this reply">
+          {formatTokens(message.usage.inputTokens)} in · {formatTokens(message.usage.outputTokens)} out
+        </p>
+      )}
     </article>
   );
+}
+/** The `@partial` being typed just before the caret, if any. */
+function mentionAt(text: string, caret: number): { start: number; query: string } | null {
+  const match = /(?:^|[^\w@])@([A-Za-z0-9_-]*)$/.exec(text.slice(0, caret));
+  if (!match) return null;
+  return { start: caret - match[1]!.length - 1, query: match[1]! };
 }
 
 function Composer({ conversationId }: { conversationId: string }) {
   const [text, setText] = useState('');
+  const [caret, setCaret] = useState(0);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
+  const agents = useAgents();
+  const members = useMembers(conversationId);
+  const messages = useMessages(conversationId);
+  // Replies in progress; their Stop buttons live here so they never scroll out of view.
+  const replying = (messages.data?.pages[0]?.messages ?? []).filter((m) => m.status === 'streaming' && m.runId);
 
   useEffect(() => input.current?.focus(), [conversationId]);
+
+  // Members first, then every other agent (mentioning one adds it to the conversation).
+  const mention = mentionAt(text, caret);
+  const candidates: Agent[] = mention
+    ? [
+        ...(members.data ?? []),
+        ...(agents.data ?? []).filter((a) => !members.data?.some((m) => m.id === a.id))
+      ].filter((a) => a.name.toLowerCase().startsWith(mention.query.toLowerCase()))
+    : [];
+
+  const complete = (agent: Agent) => {
+    if (!mention) return;
+    const next = `${text.slice(0, mention.start)}@${agent.name} ${text.slice(caret)}`;
+    const position = mention.start + agent.name.length + 2;
+    setText(next);
+    setCaret(position);
+    requestAnimationFrame(() => {
+      input.current?.focus();
+      input.current?.setSelectionRange(position, position);
+    });
+  };
 
   const send = async () => {
     if (!text.trim() || sending) return;
@@ -147,6 +273,7 @@ function Composer({ conversationId }: { conversationId: string }) {
     try {
       await window.agentDesk.messages.send(conversationId, text);
       setText('');
+      setCaret(0);
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -156,12 +283,26 @@ function Composer({ conversationId }: { conversationId: string }) {
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    // Tab completes a mention.
+    if (event.key === 'Tab' && candidates[0]) {
+      event.preventDefault();
+      complete(candidates[0]);
+      return;
+    }
     // Enter sends; Shift+Enter adds a line. Don't send while an IME is composing (e.g. CJK input).
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
       void send();
     }
   };
+
+  const memberCount = members.data?.length ?? 0;
+  const placeholder =
+    memberCount === 1
+      ? `Message @${members.data![0]!.name}…  (Enter to send, Shift+Enter for a new line)`
+      : memberCount > 1
+        ? 'Write a message; mention who should answer with @name…'
+        : 'Write a message…  (Enter to send, Shift+Enter for a new line)';
 
   return (
     <form
@@ -172,13 +313,52 @@ function Composer({ conversationId }: { conversationId: string }) {
       }}
     >
       {error && <p className="error small">{error}</p>}
+      {replying.length > 0 && (
+        <div className="replying" aria-live="polite">
+          {replying.map((m) => (
+            <span key={m.id} className="replying-item">
+              <span className="muted small">@{m.authorName ?? 'agent'} is replying…</span>
+              <button
+                type="button"
+                className="secondary small-btn"
+                onClick={() => void window.agentDesk.runs.cancel(m.runId!).catch((err: unknown) => setError(errorText(err)))}
+              >
+                Stop
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+      {candidates.length > 0 && (
+        <div className="mention-list" role="listbox" aria-label="Mention an agent">
+          {candidates.slice(0, 6).map((agent, i) => (
+            <button
+              type="button"
+              role="option"
+              aria-selected={i === 0}
+              key={agent.id}
+              className={i === 0 ? 'mention active' : 'mention'}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => complete(agent)}
+            >
+              @{agent.name}
+              {agent.description && <span className="muted small"> {agent.description}</span>}
+            </button>
+          ))}
+          <span className="muted small mention-hint">Tab to complete</span>
+        </div>
+      )}
       <div className="composer-row">
         <textarea
           ref={input}
           rows={Math.min(8, Math.max(1, text.split('\n').length))}
-          placeholder="Write a message…  (Enter to send, Shift+Enter for a new line)"
+          placeholder={placeholder}
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            setText(e.target.value);
+            setCaret(e.target.selectionStart);
+          }}
+          onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
           onKeyDown={onKeyDown}
           aria-label="Message"
         />

@@ -1,20 +1,37 @@
 import { app, dialog, ipcMain, shell, BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import { z } from 'zod';
 import { IpcChannel, type AppInfo } from '../shared/api';
+import { ProviderError } from './providers';
+import type { AgentRunner } from './services/agentRunner';
+import type { AgentService } from './services/agentService';
 import type { AppServices } from './services/appServices';
-import { UserError } from './services/appServices';
-import type { SecretStore } from './secrets/secretStore';
+import { UserError } from './services/errors';
+import type { ProviderService } from './services/providerService';
 
 export interface IpcDeps {
   dataDir: string;
   services: AppServices;
-  secrets: SecretStore;
+  providers: ProviderService;
+  agents: AgentService;
+  runner: AgentRunner;
   /** Whether a frame URL belongs to our own renderer (not a remote or injected page). */
   isTrustedUrl(url: string): boolean;
 }
 
 const id = z.string().min(1).max(100);
 const approvalMode = z.enum(['approval', 'auto']);
+const providerKind = z.enum(['anthropic', 'openai', 'openai-compatible']);
+const baseUrl = z.string().max(2000).nullable();
+const apiKey = z.string().max(16_384);
+const agentFields = z
+  .object({
+    name: z.string().max(100),
+    description: z.string().max(2000),
+    systemPrompt: z.string().max(60_000),
+    providerId: id.nullable(),
+    model: z.string().max(500)
+  })
+  .strict();
 
 /**
  * Registers a handler whose arguments are validated by `schema` (a tuple) before `fn` runs.
@@ -36,7 +53,7 @@ function makeHandle(deps: IpcDeps) {
         return await fn(parsed.data, event);
       } catch (error) {
         // UserErrors carry a message meant for the UI; anything else is logged and generalized.
-        if (error instanceof UserError) throw error;
+        if (error instanceof UserError || error instanceof ProviderError) throw error;
         console.error(`[ipc] ${channel} failed:`, error);
         throw new Error(error instanceof Error ? error.message : 'Unexpected error');
       }
@@ -46,7 +63,7 @@ function makeHandle(deps: IpcDeps) {
 
 export function registerIpc(deps: IpcDeps): void {
   const handle = makeHandle(deps);
-  const { services, secrets } = deps;
+  const { services, providers, agents, runner } = deps;
 
   handle(IpcChannel.appInfo, z.tuple([]), (): AppInfo => ({
     name: app.getName(),
@@ -114,8 +131,37 @@ export function registerIpc(deps: IpcDeps): void {
     services.sendUserMessage(conversationId, content)
   );
 
-  // ---- secrets (format of id and value is validated inside SecretStore) ----
-  handle(IpcChannel.secretsHas, z.tuple([z.string()]), ([secretId]) => secrets.has(secretId));
-  handle(IpcChannel.secretsSet, z.tuple([z.string(), z.string()]), ([secretId, value]) => secrets.set(secretId, value));
-  handle(IpcChannel.secretsDelete, z.tuple([z.string()]), ([secretId]) => secrets.delete(secretId));
+  // ---- providers (API keys go in, never out) ----
+  handle(IpcChannel.providersList, z.tuple([]), () => providers.list());
+  handle(
+    IpcChannel.providersCreate,
+    z.tuple([z.object({ kind: providerKind, name: z.string().max(500), baseUrl: baseUrl.optional(), apiKey: apiKey.nullable().optional() }).strict()]),
+    ([input]) => providers.create(input)
+  );
+  handle(
+    IpcChannel.providersUpdate,
+    z.tuple([id, z.object({ name: z.string().max(500).optional(), baseUrl: baseUrl.optional() }).strict()]),
+    ([providerId, changes]) => providers.update(providerId, changes)
+  );
+  handle(IpcChannel.providersSetApiKey, z.tuple([id, apiKey.nullable()]), ([providerId, key]) =>
+    providers.setApiKey(providerId, key)
+  );
+  handle(IpcChannel.providersRemove, z.tuple([id]), ([providerId]) => providers.remove(providerId));
+  handle(IpcChannel.providersListModels, z.tuple([id]), ([providerId]) => providers.listModels(providerId));
+
+  // ---- agents ----
+  handle(IpcChannel.agentsList, z.tuple([]), () => agents.list());
+  handle(IpcChannel.agentsCreate, z.tuple([agentFields]), ([input]) => agents.create(input));
+  handle(IpcChannel.agentsUpdate, z.tuple([id, agentFields.partial()]), ([agentId, changes]) => agents.update(agentId, changes));
+  handle(IpcChannel.agentsRemove, z.tuple([id]), ([agentId]) => agents.remove(agentId));
+  handle(IpcChannel.agentsMembers, z.tuple([id]), ([conversationId]) => agents.members(conversationId));
+  handle(IpcChannel.agentsAddMember, z.tuple([id, id]), ([conversationId, agentId]) => agents.addMember(conversationId, agentId));
+  handle(IpcChannel.agentsRemoveMember, z.tuple([id, id]), ([conversationId, agentId]) =>
+    agents.removeMember(conversationId, agentId)
+  );
+
+  // ---- runs ----
+  handle(IpcChannel.runsCancel, z.tuple([id]), ([runId]) => {
+    runner.cancel(runId);
+  });
 }

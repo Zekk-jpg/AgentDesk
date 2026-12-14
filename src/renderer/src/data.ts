@@ -7,14 +7,17 @@ import {
   type QueryClient
 } from '@tanstack/react-query';
 import type { MessagePage } from '../../shared/api';
-import type { AppEvent, Conversation, Workspace } from '../../shared/domain';
+import type { Agent, AppEvent, Conversation, Message, Workspace } from '../../shared/domain';
 
 const api = () => window.agentDesk;
 
 export const keys = {
   workspaces: ['workspaces'] as const,
   conversations: (workspaceId: string) => ['conversations', workspaceId] as const,
-  messages: (conversationId: string) => ['messages', conversationId] as const
+  messages: (conversationId: string) => ['messages', conversationId] as const,
+  providers: ['providers'] as const,
+  agents: ['agents'] as const,
+  members: (conversationId: string) => ['members', conversationId] as const
 };
 
 const PAGE_SIZE = 100;
@@ -27,6 +30,14 @@ export const useConversations = (workspaceId: string | null) =>
     queryFn: () => api().conversations.list(workspaceId!),
     enabled: workspaceId !== null
   });
+
+export const useProviders = () => useQuery({ queryKey: keys.providers, queryFn: () => api().providers.list() });
+
+export const useAgents = () => useQuery({ queryKey: keys.agents, queryFn: () => api().agents.list() });
+
+/** Agents in a conversation. */
+export const useMembers = (conversationId: string) =>
+  useQuery({ queryKey: keys.members(conversationId), queryFn: () => api().agents.members(conversationId) });
 
 /** Pages are newest-first: pages[0] holds the latest messages, later pages go back in time. */
 export const useMessages = (conversationId: string) =>
@@ -48,10 +59,31 @@ export function cacheWorkspace(client: QueryClient, workspace: Workspace): void 
   );
 }
 
+export function cacheAgent(client: QueryClient, agent: Agent): void {
+  client.setQueryData<Agent[]>(keys.agents, (list) =>
+    list ? [...list.filter((a) => a.id !== agent.id), agent].sort((a, b) => a.name.localeCompare(b.name)) : list
+  );
+}
+
 export function cacheConversation(client: QueryClient, conversation: Conversation): void {
   client.setQueryData<Conversation[]>(keys.conversations(conversation.workspaceId), (list) =>
     list && !list.some((c) => c.id === conversation.id) ? [...list, conversation] : list
   );
+}
+
+/** Replaces a cached message (e.g. a streaming reply) or appends it to the newest page. */
+function upsertMessage(client: QueryClient, message: Message): void {
+  client.setQueryData<InfiniteData<MessagePage, string | undefined>>(keys.messages(message.conversationId), (data) => {
+    if (!data?.pages[0]) return data;
+    const pages = data.pages.map((page) =>
+      page.messages.some((m) => m.id === message.id)
+        ? { ...page, messages: page.messages.map((m) => (m.id === message.id ? message : m)) }
+        : page
+    );
+    if (pages.some((page, i) => page !== data.pages[i])) return { ...data, pages };
+    const [latest, ...older] = data.pages;
+    return { ...data, pages: [{ ...latest, messages: [...latest.messages, message] }, ...older] };
+  });
 }
 
 function applyEvent(client: QueryClient, event: AppEvent): void {
@@ -66,16 +98,20 @@ function applyEvent(client: QueryClient, event: AppEvent): void {
       void client.invalidateQueries({ queryKey: keys.conversations(event.workspaceId) });
       if (event.type === 'conversation.removed') client.removeQueries({ queryKey: keys.messages(event.conversationId) });
       break;
-    case 'message.created': {
-      const key = keys.messages(event.message.conversationId);
-      client.setQueryData<InfiniteData<MessagePage, string | undefined>>(key, (data) => {
-        if (!data?.pages[0]) return data;
-        const [latest, ...older] = data.pages;
-        if (latest.messages.some((m) => m.id === event.message.id)) return data;
-        return { ...data, pages: [{ ...latest, messages: [...latest.messages, event.message] }, ...older] };
-      });
+    case 'message.created':
+    case 'message.updated':
+      upsertMessage(client, event.message);
       break;
-    }
+    case 'conversation.agents.changed':
+      void client.invalidateQueries({ queryKey: keys.members(event.conversationId) });
+      break;
+    case 'providers.changed':
+      void client.invalidateQueries({ queryKey: keys.providers });
+      break;
+    case 'agents.changed':
+      void client.invalidateQueries({ queryKey: keys.agents });
+      void client.invalidateQueries({ queryKey: ['members'] });
+      break;
   }
 }
 

@@ -45,7 +45,9 @@ src/
     ipc.ts             IPC handlers: zod-validated, rejects untrusted frames
     db/                SQLite (node:sqlite) + migrations
     repositories/      one class per table group, plain SQL
-    services/          application logic (no Electron imports, unit-tested)
+    providers/         model adapters: Anthropic SDK, OpenAI SDK (OpenAI, OpenRouter, local servers)
+    services/          application logic (no Electron imports, unit-tested): workspaces,
+                       providers, agents, and the agent runner (routing, streaming, cancel)
     secrets/           OS-encrypted secret store (Electron safeStorage)
   preload/index.ts     sandboxed bridge: exposes window.agentDesk
   renderer/            React UI (no Node access); data via TanStack Query + events

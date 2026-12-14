@@ -1,0 +1,201 @@
+import { describe, expect, it } from 'vitest';
+import { createProvider, ProviderError, type ChatRequest } from '../src/main/providers';
+
+interface Captured {
+  url: string;
+  headers: Headers;
+  body: Record<string, unknown> | null;
+}
+
+/** A fetch that records each request and answers with `respond(url)`. */
+function fakeFetch(respond: (url: string) => Response) {
+  const calls: Captured[] = [];
+  const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    calls.push({
+      url,
+      headers: new Headers(init?.headers),
+      body: typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : null
+    });
+    return respond(url);
+  }) as typeof fetch;
+  return { fetchFn, calls };
+}
+
+const sse = (body: string) => new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+const json = (status: number, value: unknown) =>
+  new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
+
+function request(model: string, onText: (t: string) => void = () => {}): ChatRequest {
+  return {
+    model,
+    system: 'Be brief.',
+    messages: [{ role: 'user', content: 'Hi' }],
+    signal: new AbortController().signal,
+    onText
+  };
+}
+
+function anthropicStream(model: string, stopReason: string): string {
+  const events: object[] = [
+    {
+      type: 'message_start',
+      message: {
+        id: 'msg_1',
+        type: 'message',
+        role: 'assistant',
+        model,
+        content: [],
+        stop_reason: null,
+        stop_sequence: null,
+        usage: { input_tokens: 12, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 3 }
+      }
+    },
+    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Hello' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: ' world' } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'message_delta', delta: { stop_reason: stopReason, stop_sequence: null }, usage: { output_tokens: 7 } },
+    { type: 'message_stop' }
+  ];
+  return events.map((e) => `event: ${(e as { type: string }).type}\ndata: ${JSON.stringify(e)}\n\n`).join('');
+}
+
+describe('Anthropic adapter', () => {
+  it('streams text and reports usage', async () => {
+    const { fetchFn, calls } = fakeFetch(() => sse(anthropicStream('claude-haiku-4-5', 'end_turn')));
+    const provider = createProvider({ kind: 'anthropic', baseUrl: null, apiKey: 'sk-ant-test', fetch: fetchFn });
+    const chunks: string[] = [];
+    const result = await provider.chat(request('claude-haiku-4-5', (t) => chunks.push(t)));
+
+    expect(chunks.join('')).toBe('Hello world');
+    expect(result).toEqual({ stopReason: 'end', usage: { inputTokens: 15, outputTokens: 7 } });
+    const [call] = calls;
+    expect(call!.url).toBe('https://api.anthropic.com/v1/messages');
+    // SDK 1.x (API version 2026-10-21) sends the API key as a bearer token.
+    expect(call!.headers.get('authorization')).toBe('Bearer sk-ant-test');
+    expect(call!.headers.get('anthropic-version')).toBeTruthy();
+    expect(call!.body).toMatchObject({
+      model: 'claude-haiku-4-5',
+      max_tokens: 32000,
+      stream: true,
+      system: 'Be brief.',
+      messages: [{ role: 'user', content: 'Hi' }]
+    });
+    // Older models get no fallback settings.
+    expect(call!.body).not.toHaveProperty('fallbacks');
+  });
+
+  it('asks for server-side refusal fallbacks on models that support them', async () => {
+    const { fetchFn, calls } = fakeFetch(() => sse(anthropicStream('claude-opus-5-5', 'refusal')));
+    const provider = createProvider({ kind: 'anthropic', baseUrl: null, apiKey: 'k', fetch: fetchFn });
+    const result = await provider.chat(request('claude-opus-5-5'));
+
+    expect(result.stopReason).toBe('refusal');
+    expect(calls[0]!.url).toContain('/v1/messages');
+    expect(calls[0]!.headers.get('anthropic-beta')).toContain('server-side-fallback-2026-07-01');
+    expect(calls[0]!.body).toMatchObject({ model: 'claude-opus-5-5', fallbacks: 'default' });
+  });
+
+  it('turns a rejected key into a readable error', async () => {
+    const { fetchFn } = fakeFetch(() =>
+      json(401, { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } })
+    );
+    const provider = createProvider({ kind: 'anthropic', baseUrl: null, apiKey: 'bad', fetch: fetchFn });
+    await expect(provider.chat(request('claude-opus-5-5'))).rejects.toThrow(ProviderError);
+    await expect(provider.chat(request('claude-opus-5-5'))).rejects.toThrow(/API key was rejected/);
+  });
+
+  it('refuses to start without a key instead of using one from the environment', () => {
+    expect(() => createProvider({ kind: 'anthropic', baseUrl: null, apiKey: null })).toThrow('No API key is set');
+  });
+
+  it('lists models', async () => {
+    const { fetchFn, calls } = fakeFetch(() =>
+      json(200, {
+        data: [
+          { id: 'claude-opus-5-5', type: 'model', display_name: 'Claude Opus 5.5', created_at: '2026-01-01T00:00:00Z' },
+          { id: 'claude-haiku-5-5', type: 'model', display_name: 'Claude Haiku 5.5', created_at: '2026-01-01T00:00:00Z' }
+        ],
+        has_more: false,
+        first_id: 'claude-opus-5-5',
+        last_id: 'claude-haiku-5-5'
+      })
+    );
+    const provider = createProvider({ kind: 'anthropic', baseUrl: null, apiKey: 'k', fetch: fetchFn });
+    expect(await provider.listModels()).toEqual(['claude-opus-5-5', 'claude-haiku-5-5']);
+    expect(calls[0]!.url).toContain('/v1/models');
+  });
+});
+
+describe('OpenAI-compatible adapter', () => {
+  const chunk = (delta: object, finish: string | null = null) => ({
+    id: 'c1',
+    object: 'chat.completion.chunk',
+    created: 1,
+    model: 'llama3',
+    choices: [{ index: 0, delta, finish_reason: finish }]
+  });
+  const stream = [
+    chunk({ role: 'assistant', content: '' }),
+    chunk({ content: 'Hi' }),
+    chunk({ content: ' there' }),
+    chunk({}, 'stop'),
+    { id: 'c1', object: 'chat.completion.chunk', created: 1, model: 'llama3', choices: [], usage: { prompt_tokens: 20, completion_tokens: 3, total_tokens: 23 } }
+  ]
+    .map((c) => `data: ${JSON.stringify(c)}\n\n`)
+    .join('') + 'data: [DONE]\n\n';
+
+  it('streams from a local server without a key, sending the system prompt first', async () => {
+    const { fetchFn, calls } = fakeFetch(() => sse(stream));
+    const provider = createProvider({ kind: 'openai-compatible', baseUrl: 'http://localhost:11434/v1', apiKey: null, fetch: fetchFn });
+    const chunks: string[] = [];
+    const result = await provider.chat(request('llama3', (t) => chunks.push(t)));
+
+    expect(chunks.join('')).toBe('Hi there');
+    expect(result).toEqual({ stopReason: 'end', usage: { inputTokens: 20, outputTokens: 3 } });
+    expect(calls[0]!.url).toBe('http://localhost:11434/v1/chat/completions');
+    expect(calls[0]!.body).toMatchObject({
+      model: 'llama3',
+      stream: true,
+      stream_options: { include_usage: true },
+      messages: [
+        { role: 'system', content: 'Be brief.' },
+        { role: 'user', content: 'Hi' }
+      ]
+    });
+  });
+
+  it('reports an aborted stream as aborted, not as a finished reply', async () => {
+    const controller = new AbortController();
+    const { fetchFn } = fakeFetch(() => sse(stream));
+    const provider = createProvider({ kind: 'openai-compatible', baseUrl: 'http://localhost:1/v1', apiKey: null, fetch: fetchFn });
+    const run = provider.chat({ ...request('llama3', () => controller.abort()), signal: controller.signal });
+    await expect(run).rejects.toThrow();
+  });
+
+  it('sends the key as a bearer token to OpenAI', async () => {
+    const { fetchFn, calls } = fakeFetch(() => sse(stream));
+    const provider = createProvider({ kind: 'openai', baseUrl: null, apiKey: 'sk-test', fetch: fetchFn });
+    await provider.chat(request('gpt-test'));
+    expect(calls[0]!.url).toBe('https://api.openai.com/v1/chat/completions');
+    expect(calls[0]!.headers.get('authorization')).toBe('Bearer sk-test');
+  });
+
+  it('needs a key for OpenAI and a base URL for other servers', () => {
+    expect(() => createProvider({ kind: 'openai', baseUrl: null, apiKey: null })).toThrow('No API key is set');
+    expect(() => createProvider({ kind: 'openai-compatible', baseUrl: null, apiKey: 'k' })).toThrow('needs a base URL');
+  });
+
+  it('reports an unreachable server clearly', async () => {
+    const provider = createProvider({
+      kind: 'openai-compatible',
+      baseUrl: 'http://localhost:9/v1',
+      apiKey: null,
+      fetch: (async () => {
+        throw new TypeError('fetch failed');
+      }) as typeof fetch
+    });
+    await expect(provider.listModels()).rejects.toThrow(/Could not reach localhost:9/);
+  }, 20_000);
+});

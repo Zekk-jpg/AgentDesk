@@ -444,11 +444,10 @@ fieldset {
 
 .key-row {
   display: grid;
-  grid-template-columns: 100px 70px 1fr auto auto;
+  grid-template-columns: 1fr auto auto auto auto;
   align-items: center;
   gap: 8px;
-  padding: 10px 0;
-  border-top: 1px solid var(--border);
+  padding: 8px 0 0;
 }
 
 .key-label {
@@ -518,4 +517,214 @@ button.danger {
 button:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+/* ---- settings lists and forms ---- */
+
+.item-list {
+  display: flex;
+  flex-direction: column;
+  margin: 8px 0 12px;
+}
+
+.item {
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+
+.item-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.item-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.item-desc {
+  margin: 4px 0 0;
+}
+
+.sub-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  margin: 8px 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.sub-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.sub-form input,
+.sub-form select,
+.sub-form textarea {
+  color: var(--text);
+  background: var(--panel);
+}
+
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.form-actions {
+  display: flex;
+  gap: 8px;
+}
+
+select {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 8px;
+}
+
+.ok-text {
+  color: var(--ok);
+  margin: 6px 0 0;
+}
+
+code {
+  font-family: ui-monospace, 'Cascadia Code', Menlo, Consolas, monospace;
+  font-size: 0.92em;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--muted) 15%, transparent);
+}
+
+/* ---- agents in a conversation ---- */
+
+.agents-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 4px 1px 8px;
+  border-radius: 999px;
+  font-size: 13px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.chip-x {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  padding: 0 4px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.chip-x:hover {
+  color: var(--error);
+}
+
+.add-agent {
+  font-size: 13px;
+  padding: 2px 6px;
+}
+
+/* ---- agent replies ---- */
+
+.msg-agent {
+  border-left: 3px solid var(--accent);
+}
+
+.msg-error {
+  border-left-color: var(--error);
+}
+
+.msg-note,
+.msg-usage {
+  margin: 4px 0 0;
+}
+
+.stop-btn {
+  margin-left: auto;
+  padding: 0 8px;
+}
+
+.cursor {
+  display: inline-block;
+  width: 7px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: var(--accent);
+  animation: blink 1s steps(2, start) infinite;
+}
+
+@keyframes blink {
+  to {
+    visibility: hidden;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cursor {
+    animation: none;
+  }
+}
+
+/* ---- @mention suggestions ---- */
+
+.mention-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.mention {
+  font-size: 13px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+}
+
+.mention.active {
+  border-color: var(--accent);
+}
+
+.mention-hint {
+  margin-left: 4px;
+}
+.replying {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+
+.replying-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }

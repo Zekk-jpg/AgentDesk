@@ -5,15 +5,24 @@ import { transaction, type Db } from '../db/sqlite';
 import { ConversationRepository } from '../repositories/conversationRepository';
 import { MessageRepository, type MessagePage } from '../repositories/messageRepository';
 import { WorkspaceRepository } from '../repositories/workspaceRepository';
+import { UserError } from './errors';
 import type { EventSink } from './events';
 
 export const DEFAULT_CONVERSATION_TITLE = 'General';
 export const MAX_MESSAGE_LENGTH = 100_000;
 const MAX_NAME_LENGTH = 120;
 
-export class UserError extends Error {}
+export { UserError } from './errors';
 
-function cleanName(value: string, what: string): string {
+/** Lets the agent runner react to what users do, without AppServices depending on it. */
+export interface AppServiceHooks {
+  /** A user message was stored (agents may need to answer it). */
+  afterUserMessage?(message: Message): void;
+  /** These conversations are about to be deleted (stop anything running in them). */
+  beforeConversationsRemoved?(conversationIds: string[]): void;
+}
+
+export function cleanName(value: string, what: string): string {
   const name = value.trim().replace(/\s+/g, ' ');
   if (!name) throw new UserError(`${what} cannot be empty.`);
   if (name.length > MAX_NAME_LENGTH) throw new UserError(`${what} is too long (max ${MAX_NAME_LENGTH} characters).`);
@@ -36,7 +45,8 @@ export class AppServices {
 
   constructor(
     private readonly db: Db,
-    private readonly events: EventSink
+    private readonly events: EventSink,
+    private readonly hooks: AppServiceHooks = {}
   ) {
     this.workspaces = new WorkspaceRepository(db);
     this.conversations = new ConversationRepository(db);
@@ -85,6 +95,7 @@ export class AppServices {
 
   /** Removes the workspace from the app. The folder and its files are never touched. */
   removeWorkspace(id: string): void {
+    this.hooks.beforeConversationsRemoved?.(this.conversations.listByWorkspace(id).map((c) => c.id));
     if (this.workspaces.delete(id)) this.events.emit({ type: 'workspace.removed', workspaceId: id });
   }
 
@@ -106,6 +117,7 @@ export class AppServices {
   deleteConversation(id: string): void {
     const conversation = this.conversations.get(id);
     if (!conversation) return;
+    this.hooks.beforeConversationsRemoved?.([id]);
     this.conversations.delete(id);
     this.events.emit({ type: 'conversation.removed', workspaceId: conversation.workspaceId, conversationId: id });
   }
@@ -129,6 +141,7 @@ export class AppServices {
       return created;
     });
     this.events.emit({ type: 'message.created', message });
+    this.hooks.afterUserMessage?.(message);
     return message;
   }
 }

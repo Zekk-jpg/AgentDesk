@@ -83,13 +83,18 @@ Libraries: `react-markdown` + `shiki`, Monaco diff editor, TanStack Query.
 
 ## Phases
 
-Each phase ends with something that runs, with tests.
+Each phase ends with something that runs, with tests. Done: phases 1 and 2.
 
 1. **Foundation and CI:** workspaces (pick a folder), conversations, human-only messages,
    three-column layout, main→renderer events; GitHub Actions running typecheck, tests and a
    build on Windows, macOS and Linux for every commit.
 2. **Providers and a single agent (no tools):** provider and agent settings, mention routing,
    streamed replies, cancellation, token usage.
+   - Who answers: every `@mentioned` agent (mentioning one adds it to the conversation); with
+     no mention, the conversation's only agent. Agents don't trigger each other yet (phase 4).
+   - Replies are saved as they stream; runs left unfinished by a crash are marked
+     interrupted at the next start.
+   - Anthropic models that support it use server-side refusal fallbacks.
 3. **Tools and change sets:** the agent loop, read/write tools, diff view,
    approve/reject/revert, conflict detection.
 4. **Multiple agents and tasks:** several agents per conversation, agent-to-agent mentions,

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { AppInfo } from '../../shared/api';
 import { errorText } from './data';
-import { ProviderKeys } from './ProviderKeys';
+import { AgentsSettings } from './AgentsSettings';
+import { ProvidersSettings } from './ProvidersSettings';
 
 const PLATFORM_NAMES: Record<string, string> = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' };
 
@@ -9,7 +10,8 @@ export function SettingsView() {
   return (
     <div className="page">
       <h1>Settings</h1>
-      <ProviderKeys />
+      <ProvidersSettings />
+      <AgentsSettings />
       <SystemInfo />
     </div>
   );

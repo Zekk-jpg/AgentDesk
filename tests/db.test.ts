@@ -11,7 +11,38 @@ describe('migrations', () => {
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
       .all()
       .map((row) => row.name);
-    expect(tables).toEqual(['app_settings', 'conversations', 'messages', 'schema_migrations', 'workspaces']);
+    expect(tables).toEqual([
+      'agent_runs',
+      'agents',
+      'app_settings',
+      'conversation_agents',
+      'conversations',
+      'messages',
+      'providers',
+      'schema_migrations',
+      'workspaces'
+    ]);
+  });
+
+  it('keeps existing messages, in order, when migration 3 rebuilds the messages table', () => {
+    const db = openSqlite(':memory:');
+    migrate(db, migrations.filter((m) => m.id <= 2));
+    db.exec(`
+      INSERT INTO workspaces VALUES ('w', 'W', '/w', 'approval', 't', 't');
+      INSERT INTO conversations VALUES ('c', 'w', 'General', 't', 't');
+      INSERT INTO messages VALUES ('m2', 'c', 'user', NULL, 'second id, first row', 'complete', 't');
+      INSERT INTO messages VALUES ('m1', 'c', 'user', NULL, 'first id, second row', 'error', 't');
+    `);
+    expect(migrate(db)).toEqual([3]);
+    const rows = db.prepare('SELECT id, content, status, author_name, run_id, error FROM messages ORDER BY rowid').all();
+    expect(rows).toEqual([
+      { id: 'm2', content: 'second id, first row', status: 'complete', author_name: null, run_id: null, error: null },
+      { id: 'm1', content: 'first id, second row', status: 'error', author_name: null, run_id: null, error: null }
+    ]);
+    // The new status is accepted, and the cascade from conversations still works.
+    db.exec(`UPDATE messages SET status = 'cancelled' WHERE id = 'm1'`);
+    db.exec(`DELETE FROM conversations WHERE id = 'c'`);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM messages').get()).toEqual({ n: 0 });
   });
 
   it('has unique, increasing migration ids', () => {

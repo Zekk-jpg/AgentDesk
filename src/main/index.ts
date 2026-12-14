@@ -5,8 +5,12 @@ import { EVENT_CHANNEL } from '../shared/api';
 import { openDatabase } from './db/database';
 import type { Db } from './db/sqlite';
 import { registerIpc } from './ipc';
+import { createProvider } from './providers';
 import { SecretStore, type Encryptor } from './secrets/secretStore';
+import { AgentRunner } from './services/agentRunner';
+import { AgentService } from './services/agentService';
 import { AppServices } from './services/appServices';
+import { ProviderService } from './services/providerService';
 import type { EventSink } from './services/events';
 
 const isDev = !app.isPackaged;
@@ -80,6 +84,7 @@ function createMainWindow(): BrowserWindow {
 }
 
 let db: Db | undefined;
+let runner: AgentRunner | undefined;
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -96,7 +101,17 @@ if (!app.requestSingleInstanceLock()) {
     const dataDir = app.getPath('userData');
     db = openDatabase(dataDir);
     const secrets = new SecretStore(path.join(dataDir, 'secrets.json'), electronEncryptor);
-    registerIpc({ dataDir, secrets, services: new AppServices(db, broadcast), isTrustedUrl });
+    const providers = new ProviderService(db, secrets, broadcast, createProvider);
+    const agents = new AgentService(db, broadcast);
+    const agentRunner = new AgentRunner(db, broadcast, providers);
+    runner = agentRunner;
+    agentRunner.recoverInterrupted();
+    const services = new AppServices(db, broadcast, {
+      afterUserMessage: (message) => agentRunner.handleUserMessage(message),
+      beforeConversationsRemoved: (ids) => agentRunner.cancelConversations(ids)
+    });
+    registerIpc({ dataDir, services, providers, agents, runner: agentRunner, isTrustedUrl });
+    providers.importLegacyKeys().catch((error: unknown) => console.error('[providers] importing saved keys failed:', error));
 
     createMainWindow();
 
@@ -111,6 +126,8 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.on('will-quit', () => {
+    // Replies still streaming are marked interrupted at the next start.
+    runner?.shutdown();
     db?.close();
     db = undefined;
   });

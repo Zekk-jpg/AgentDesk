@@ -5,7 +5,7 @@
  * through `window.agentDesk`, which the preload script builds from these channels.
  * This file must stay free of runtime dependencies: the sandboxed preload bundles it.
  */
-import type { AppEvent, ApprovalMode, Conversation, Message, Workspace } from './domain';
+import type { Agent, AppEvent, ApprovalMode, Conversation, Message, Provider, ProviderKind, Workspace } from './domain';
 
 export interface AppInfo {
   name: string;
@@ -20,6 +20,21 @@ export interface AppInfo {
 export interface MessagePage {
   messages: Message[];
   hasMore: boolean;
+}
+
+export interface NewProvider {
+  kind: ProviderKind;
+  name: string;
+  baseUrl?: string | null;
+  apiKey?: string | null;
+}
+
+export interface AgentInput {
+  name: string;
+  description: string;
+  systemPrompt: string;
+  providerId: string | null;
+  model: string;
 }
 
 export interface AgentDeskApi {
@@ -44,16 +59,36 @@ export interface AgentDeskApi {
   };
   messages: {
     list(conversationId: string, options?: { limit?: number; beforeId?: string }): Promise<MessagePage>;
+    /** Stores a user message; mentioned agents (or the conversation's only agent) start replying. */
     send(conversationId: string, content: string): Promise<Message>;
   };
   /**
-   * Secrets (e.g. provider API keys) can be stored, checked and removed from the UI,
-   * but never read back: only the main process decrypts and uses them.
+   * AI providers. API keys can be stored, replaced and removed from the UI but never read
+   * back: only the main process decrypts and uses them.
    */
-  secrets: {
-    has(id: string): Promise<boolean>;
-    set(id: string, value: string): Promise<void>;
-    delete(id: string): Promise<void>;
+  providers: {
+    list(): Promise<Provider[]>;
+    create(input: NewProvider): Promise<Provider>;
+    update(id: string, changes: { name?: string; baseUrl?: string | null }): Promise<Provider>;
+    /** Pass null to remove the stored key. */
+    setApiKey(id: string, apiKey: string | null): Promise<Provider>;
+    remove(id: string): Promise<void>;
+    /** The provider's models; also a connection test. */
+    listModels(id: string): Promise<string[]>;
+  };
+  agents: {
+    list(): Promise<Agent[]>;
+    create(input: AgentInput): Promise<Agent>;
+    update(id: string, changes: Partial<AgentInput>): Promise<Agent>;
+    remove(id: string): Promise<void>;
+    /** Agents in a conversation. */
+    members(conversationId: string): Promise<Agent[]>;
+    addMember(conversationId: string, agentId: string): Promise<void>;
+    removeMember(conversationId: string, agentId: string): Promise<void>;
+  };
+  runs: {
+    /** Stops an agent's reply; what it wrote so far is kept. */
+    cancel(runId: string): Promise<void>;
   };
   /** Subscribes to events pushed by the main process; returns an unsubscribe function. */
   onEvent(listener: (event: AppEvent) => void): () => void;
@@ -72,9 +107,20 @@ export const IpcChannel = {
   conversationsDelete: 'conversations:delete',
   messagesList: 'messages:list',
   messagesSend: 'messages:send',
-  secretsHas: 'secrets:has',
-  secretsSet: 'secrets:set',
-  secretsDelete: 'secrets:delete'
+  providersList: 'providers:list',
+  providersCreate: 'providers:create',
+  providersUpdate: 'providers:update',
+  providersSetApiKey: 'providers:set-api-key',
+  providersRemove: 'providers:remove',
+  providersListModels: 'providers:list-models',
+  agentsList: 'agents:list',
+  agentsCreate: 'agents:create',
+  agentsUpdate: 'agents:update',
+  agentsRemove: 'agents:remove',
+  agentsMembers: 'agents:members',
+  agentsAddMember: 'agents:add-member',
+  agentsRemoveMember: 'agents:remove-member',
+  runsCancel: 'runs:cancel'
 } as const;
 
 export type IpcChannel = (typeof IpcChannel)[keyof typeof IpcChannel];

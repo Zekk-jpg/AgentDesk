@@ -1,0 +1,121 @@
+import type { Agent } from '../../shared/domain';
+import type { Db } from '../db/sqlite';
+import { AgentRepository, type AgentFields } from '../repositories/agentRepository';
+import { ConversationRepository } from '../repositories/conversationRepository';
+import { ProviderRepository } from '../repositories/providerRepository';
+import { UserError } from './errors';
+import type { EventSink } from './events';
+
+export const AGENT_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/;
+const MAX_DESCRIPTION = 500;
+const MAX_SYSTEM_PROMPT = 50_000;
+const MAX_MODEL = 200;
+
+/** `@name` mentions in a message, without duplicates (case-insensitive), in order. */
+export function parseMentions(text: string): string[] {
+  const seen = new Set<string>();
+  const names: string[] = [];
+  // Not preceded by a word character or '@', so e-mail addresses don't count.
+  for (const match of text.matchAll(/(?<![\w@])@([A-Za-z][A-Za-z0-9_-]{0,31})/g)) {
+    const name = match[1]!.replace(/[-_]+$/, '');
+    if (!seen.has(name.toLowerCase())) {
+      seen.add(name.toLowerCase());
+      names.push(name);
+    }
+  }
+  return names;
+}
+
+export class AgentService {
+  readonly agents: AgentRepository;
+  private readonly conversations: ConversationRepository;
+  private readonly providers: ProviderRepository;
+
+  constructor(
+    db: Db,
+    private readonly events: EventSink
+  ) {
+    this.agents = new AgentRepository(db);
+    this.conversations = new ConversationRepository(db);
+    this.providers = new ProviderRepository(db);
+  }
+
+  private validate(fields: Partial<AgentFields>, selfId?: string): Partial<AgentFields> {
+    const out: Partial<AgentFields> = {};
+    if (fields.name !== undefined) {
+      const name = fields.name.trim().replace(/^@/, '');
+      if (!AGENT_NAME_PATTERN.test(name)) {
+        throw new UserError('Agent names start with a letter and use only letters, digits, "-" and "_" (max 32).');
+      }
+      const clash = this.agents.findByName(name);
+      if (clash && clash.id !== selfId) throw new UserError(`There is already an agent named @${clash.name}.`);
+      out.name = name;
+    }
+    if (fields.description !== undefined) {
+      if (fields.description.length > MAX_DESCRIPTION) throw new UserError('The description is too long.');
+      out.description = fields.description.trim();
+    }
+    if (fields.systemPrompt !== undefined) {
+      if (fields.systemPrompt.length > MAX_SYSTEM_PROMPT) throw new UserError('The instructions are too long.');
+      out.systemPrompt = fields.systemPrompt.trim();
+    }
+    if (fields.providerId !== undefined) {
+      if (fields.providerId !== null && !this.providers.get(fields.providerId)) throw new UserError('Provider not found.');
+      out.providerId = fields.providerId;
+    }
+    if (fields.model !== undefined) {
+      const model = fields.model.trim();
+      if (!model) throw new UserError('Choose a model.');
+      if (model.length > MAX_MODEL) throw new UserError('The model name is too long.');
+      out.model = model;
+    }
+    return out;
+  }
+
+  list(): Agent[] {
+    return this.agents.list();
+  }
+
+  create(fields: AgentFields): Agent {
+    const valid = this.validate(fields) as AgentFields;
+    if (!valid.providerId) throw new UserError('Choose a provider.');
+    const agent = this.agents.create(valid);
+    this.events.emit({ type: 'agents.changed' });
+    return agent;
+  }
+
+  update(id: string, changes: Partial<AgentFields>): Agent {
+    if (!this.agents.get(id)) throw new UserError('Agent not found.');
+    const agent = this.agents.update(id, this.validate(changes, id));
+    this.events.emit({ type: 'agents.changed' });
+    return agent;
+  }
+
+  /** Removes the agent from every conversation; its past messages stay, under its old name. */
+  remove(id: string): void {
+    const conversationIds = this.agents.conversationsOf(id);
+    if (!this.agents.delete(id)) return;
+    this.events.emit({ type: 'agents.changed' });
+    for (const conversationId of conversationIds) {
+      this.events.emit({ type: 'conversation.agents.changed', conversationId });
+    }
+  }
+
+  members(conversationId: string): Agent[] {
+    return this.agents.listMembers(conversationId);
+  }
+
+  addMember(conversationId: string, agentId: string): void {
+    if (!this.conversations.get(conversationId)) throw new UserError('Conversation not found.');
+    if (!this.agents.get(agentId)) throw new UserError('Agent not found.');
+    if (this.agents.addMember(conversationId, agentId)) {
+      this.events.emit({ type: 'conversation.agents.changed', conversationId });
+    }
+  }
+
+  removeMember(conversationId: string, agentId: string): void {
+    if (this.agents.removeMember(conversationId, agentId)) {
+      this.events.emit({ type: 'conversation.agents.changed', conversationId });
+    }
+  }
+}

@@ -26,10 +26,25 @@ const api: AgentDeskApi = {
     list: (conversationId, options) => invoke(IpcChannel.messagesList, conversationId, options),
     send: (conversationId, content) => invoke(IpcChannel.messagesSend, conversationId, content)
   },
-  secrets: {
-    has: (id) => invoke(IpcChannel.secretsHas, id),
-    set: (id, value) => invoke(IpcChannel.secretsSet, id, value),
-    delete: (id) => invoke(IpcChannel.secretsDelete, id)
+  providers: {
+    list: () => invoke(IpcChannel.providersList),
+    create: (input) => invoke(IpcChannel.providersCreate, input),
+    update: (id, changes) => invoke(IpcChannel.providersUpdate, id, changes),
+    setApiKey: (id, apiKey) => invoke(IpcChannel.providersSetApiKey, id, apiKey),
+    remove: (id) => invoke(IpcChannel.providersRemove, id),
+    listModels: (id) => invoke(IpcChannel.providersListModels, id)
+  },
+  agents: {
+    list: () => invoke(IpcChannel.agentsList),
+    create: (input) => invoke(IpcChannel.agentsCreate, input),
+    update: (id, changes) => invoke(IpcChannel.agentsUpdate, id, changes),
+    remove: (id) => invoke(IpcChannel.agentsRemove, id),
+    members: (conversationId) => invoke(IpcChannel.agentsMembers, conversationId),
+    addMember: (conversationId, agentId) => invoke(IpcChannel.agentsAddMember, conversationId, agentId),
+    removeMember: (conversationId, agentId) => invoke(IpcChannel.agentsRemoveMember, conversationId, agentId)
+  },
+  runs: {
+    cancel: (runId) => invoke(IpcChannel.runsCancel, runId)
   },
   onEvent: (listener) => {
     // Hand the page only the payload, never the IpcRendererEvent (which exposes `sender`).

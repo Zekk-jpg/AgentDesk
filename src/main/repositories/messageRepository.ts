@@ -8,9 +8,14 @@ interface MessageRow {
   conversation_id: string;
   author_kind: MessageAuthorKind;
   author_id: string | null;
+  author_name: string | null;
   content: string;
   status: MessageStatus;
+  error: string | null;
+  run_id: string | null;
   created_at: string;
+  input_tokens: number | null;
+  output_tokens: number | null;
 }
 
 const toMessage = (row: MessageRow): Message => ({
@@ -18,10 +23,22 @@ const toMessage = (row: MessageRow): Message => ({
   conversationId: row.conversation_id,
   authorKind: row.author_kind,
   authorId: row.author_id,
+  authorName: row.author_name,
   content: row.content,
   status: row.status,
+  error: row.error,
+  runId: row.run_id,
+  usage:
+    row.input_tokens !== null || row.output_tokens !== null
+      ? { inputTokens: row.input_tokens ?? 0, outputTokens: row.output_tokens ?? 0 }
+      : null,
   createdAt: row.created_at
 });
+
+// Token usage lives on the run; messages carry it for display.
+const SELECT = `
+  SELECT m.*, r.input_tokens, r.output_tokens
+  FROM messages m LEFT JOIN agent_runs r ON r.id = m.run_id`;
 
 export type { MessagePage };
 
@@ -37,41 +54,73 @@ export class MessageRepository {
     const params: (string | number)[] = [conversationId];
     let beforeClause = '';
     if (options.beforeId) {
-      beforeClause = 'AND rowid < (SELECT rowid FROM messages WHERE id = ?)';
+      beforeClause = 'AND m.rowid < (SELECT rowid FROM messages WHERE id = ?)';
       params.push(options.beforeId);
     }
     params.push(limit + 1);
     const rows = this.db
-      .prepare(
-        `SELECT * FROM messages WHERE conversation_id = ? ${beforeClause} ORDER BY rowid DESC LIMIT ?`
-      )
+      .prepare(`${SELECT} WHERE m.conversation_id = ? ${beforeClause} ORDER BY m.rowid DESC LIMIT ?`)
       .all(...params) as unknown as MessageRow[];
     const hasMore = rows.length > limit;
     return { messages: rows.slice(0, limit).reverse().map(toMessage), hasMore };
+  }
+
+  get(id: string): Message | null {
+    const row = this.db.prepare(`${SELECT} WHERE m.id = ?`).get(id) as unknown as MessageRow | undefined;
+    return row ? toMessage(row) : null;
+  }
+
+  /** The last `limit` finished messages up to and including `untilId`, oldest first. */
+  recentFinished(conversationId: string, untilId: string, limit: number): Message[] {
+    const rows = this.db
+      .prepare(
+        `${SELECT} WHERE m.conversation_id = ? AND m.status IN ('complete', 'cancelled')
+           AND m.rowid <= (SELECT rowid FROM messages WHERE id = ?)
+         ORDER BY m.rowid DESC LIMIT ?`
+      )
+      .all(conversationId, untilId, limit) as unknown as MessageRow[];
+    return rows.reverse().map(toMessage);
   }
 
   create(input: {
     conversationId: string;
     authorKind: MessageAuthorKind;
     authorId?: string | null;
+    authorName?: string | null;
     content: string;
     status?: MessageStatus;
+    error?: string | null;
+    runId?: string | null;
   }): Message {
     const message: Message = {
       id: newId(),
       conversationId: input.conversationId,
       authorKind: input.authorKind,
       authorId: input.authorId ?? null,
+      authorName: input.authorName ?? null,
       content: input.content,
       status: input.status ?? 'complete',
+      error: input.error ?? null,
+      runId: input.runId ?? null,
+      usage: null,
       createdAt: nowIso()
     };
     runNamed(
       this.db,
-      `INSERT INTO messages (id, conversation_id, author_kind, author_id, content, status, created_at)
-       VALUES (@id, @conversationId, @authorKind, @authorId, @content, @status, @createdAt)`,
+      `INSERT INTO messages (id, conversation_id, author_kind, author_id, author_name, content, status, error, run_id, created_at)
+       VALUES (@id, @conversationId, @authorKind, @authorId, @authorName, @content, @status, @error, @runId, @createdAt)`,
       message
     );
     return message;
+  }
+
+  /** Updates the text and/or outcome of a message (used while an agent reply streams). */
+  update(id: string, changes: { content?: string; status?: MessageStatus; error?: string | null }): void {
+    const sets: string[] = [];
+    if (changes.content !== undefined) sets.push('content = @content');
+    if (changes.status !== undefined) sets.push('status = @status');
+    if (changes.error !== undefined) sets.push('error = @error');
+    if (sets.length === 0) return;
+    runNamed(this.db, `UPDATE messages SET ${sets.join(', ')} WHERE id = @id`, { ...changes, id });
   }
 }
