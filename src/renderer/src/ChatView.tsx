@@ -103,6 +103,7 @@ function MessageList({
   const messages = query.data ? query.data.pages.slice().reverse().flatMap((p) => p.messages) : [];
   const last = messages.at(-1);
   const followKey = `${last?.id}:${last?.content.length}:${last?.status}`;
+  const firstStreaming = messages.find((m) => m.status === 'streaming')?.id;
 
   // Follow new messages and streaming text only when the user is already at the bottom.
   useLayoutEffect(() => {
@@ -127,7 +128,14 @@ function MessageList({
         <p className="muted empty-chat">No messages yet. Add an agent above, then write to it; with more than one agent, mention who should answer with @name.</p>
       )}
       {messages.map((m) => (
-        <MessageItem key={m.id} message={m} workspaceId={workspaceId} onReviewChanges={onReviewChanges} />
+        <MessageItem
+          key={m.id}
+          message={m}
+          // Replies take turns: any reply after the first one still streaming is waiting.
+          waiting={m.status === 'streaming' && m.id !== firstStreaming}
+          workspaceId={workspaceId}
+          onReviewChanges={onReviewChanges}
+        />
       ))}
     </div>
   );
@@ -193,10 +201,12 @@ const formatTokens = (n: number) => n.toLocaleString();
 
 function MessageItem({
   message,
+  waiting,
   workspaceId,
   onReviewChanges
 }: {
   message: Message;
+  waiting: boolean;
   workspaceId: string;
   onReviewChanges(changeSetId: string): void;
 }) {
@@ -207,7 +217,23 @@ function MessageItem({
   const [stopping, setStopping] = useState(false);
   const steps = useRunSteps(message.authorKind === 'agent' ? message.runId : null).data ?? [];
   const current = streaming ? steps.findLast((s) => s.status === 'running') : undefined;
-  const activity = current ? `${current.name} ${current.target}…` : steps.length ? 'working…' : message.content ? 'writing…' : 'thinking…';
+  const activity = waiting
+    ? 'waiting for its turn…'
+    : current
+      ? `${current.name} ${current.target}…`
+      : steps.length
+        ? 'working…'
+        : message.content
+          ? 'writing…'
+          : 'thinking…';
+
+  if (message.authorKind === 'system') {
+    return (
+      <p className="msg-system small" role="note">
+        {message.content}
+      </p>
+    );
+  }
 
   const stop = async () => {
     if (!message.runId) return;
@@ -236,7 +262,7 @@ function MessageItem({
         )}
       </div>
       {steps.length > 0 && <ToolSteps steps={steps} live={streaming} />}
-      {(message.content || (streaming && !current)) && (
+      {(message.content || (streaming && !current && !waiting)) && (
         <div className="msg-body">
           {message.content}
           {streaming && <span className="cursor" aria-hidden="true" />}
@@ -402,6 +428,17 @@ function Composer({ conversationId }: { conversationId: string }) {
       {error && <p className="error small">{error}</p>}
       {replying.length > 0 && (
         <div className="replying" aria-live="polite">
+          {replying.length > 1 && (
+            <button
+              type="button"
+              className="secondary small-btn"
+              onClick={() =>
+                void window.agentDesk.runs.cancelConversation(conversationId).catch((err: unknown) => setError(errorText(err)))
+              }
+            >
+              Stop all
+            </button>
+          )}
           {replying.map((m) => (
             <span key={m.id} className="replying-item">
               <span className="muted small">@{m.authorName ?? 'agent'} is replying…</span>

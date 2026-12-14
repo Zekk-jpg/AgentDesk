@@ -1,18 +1,21 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { ApprovalMode, Workspace } from '../../shared/domain';
 import { ChangesPanel } from './ChangesPanel';
-import { errorText, useChangeSets } from './data';
+import { errorText, useChangeSets, useTasks } from './data';
+import { TasksPanel } from './TasksPanel';
 
 export type PanelTab = 'workspace' | 'changes' | 'tasks';
 
 export function RightPanel({
   workspace,
+  conversationId,
   tab,
   onTab,
   openChangeSetId,
   onOpenChangeSet
 }: {
   workspace: Workspace;
+  conversationId: string | null;
   tab: PanelTab;
   onTab(tab: PanelTab): void;
   openChangeSetId: string | null;
@@ -20,6 +23,7 @@ export function RightPanel({
 }) {
   const sets = useChangeSets(workspace.id);
   const pending = sets.data?.filter((s) => s.status === 'pending').length ?? 0;
+  const open = useTasks(workspace.id).data?.filter((t) => t.status !== 'done').length ?? 0;
 
   return (
     <aside className="panel" aria-label="Details">
@@ -32,13 +36,18 @@ export function RightPanel({
                 {pending}
               </span>
             )}
+            {t === 'tasks' && open > 0 && (
+              <span className="count count-quiet" aria-label={`${open} open`}>
+                {open}
+              </span>
+            )}
           </button>
         ))}
       </div>
       <div className="panel-body">
         {tab === 'workspace' && <WorkspaceDetails key={workspace.id} workspace={workspace} />}
         {tab === 'changes' && <ChangesPanel workspace={workspace} openId={openChangeSetId} onOpen={onOpenChangeSet} />}
-        {tab === 'tasks' && <p className="muted">The task board arrives together with multi-agent work.</p>}
+        {tab === 'tasks' && <TasksPanel workspace={workspace} conversationId={conversationId} />}
       </div>
     </aside>
   );

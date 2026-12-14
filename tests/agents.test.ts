@@ -10,6 +10,7 @@ import { AgentRunner } from '../src/main/services/agentRunner';
 import { AgentService, parseMentions } from '../src/main/services/agentService';
 import { AppServices, UserError } from '../src/main/services/appServices';
 import { ChangeSetService } from '../src/main/services/changeSetService';
+import { TaskService } from '../src/main/services/taskService';
 import { RecordingEventSink } from '../src/main/services/events';
 import { ProviderService, providerSecretId, type SecretAccess } from '../src/main/services/providerService';
 
@@ -86,6 +87,7 @@ let providers: ProviderService;
 let agentService: AgentService;
 let runner: AgentRunner;
 let changeSets: ChangeSetService;
+let tasks: TaskService;
 let app: AppServices;
 let conversationId: string;
 
@@ -99,7 +101,8 @@ beforeEach(async () => {
   providers = new ProviderService(db, secrets, events, () => fake);
   agentService = new AgentService(db, events);
   changeSets = new ChangeSetService(db, events);
-  runner = new AgentRunner(db, events, providers, changeSets, { flushIntervalMs: 1 });
+  tasks = new TaskService(db, events);
+  runner = new AgentRunner(db, events, providers, changeSets, tasks, { flushIntervalMs: 1 });
   app = new AppServices(db, events, {
     afterUserMessage: (m) => runner.handleUserMessage(m),
     beforeConversationsRemoved: (ids) => runner.cancelConversations(ids)
@@ -133,6 +136,7 @@ describe('parseMentions', () => {
     expect(parseMentions('@coder and @Reviewer, then @coder again; mail me at a@b.com')).toEqual(['coder', 'Reviewer']);
     expect(parseMentions('(@ops) @qa-team. @x_')).toEqual(['ops', 'qa-team', 'x']);
     expect(parseMentions('no mentions @ all')).toEqual([]);
+    expect(parseMentions('use `@Input()` here:\n```ts\n@Component({})\n```\nthen ask @qa')).toEqual(['qa']);
   });
 });
 
@@ -299,7 +303,7 @@ describe('agent replies', () => {
     const realFactory = new ProviderService(db, secrets, events, createProvider);
     const noKey = await realFactory.create({ kind: 'anthropic', name: 'No key' });
     const coder = await makeAgent('coder', { providerId: noKey.id });
-    runner = new AgentRunner(db, events, realFactory, changeSets, { flushIntervalMs: 1 });
+    runner = new AgentRunner(db, events, realFactory, changeSets, tasks, { flushIntervalMs: 1 });
     agentService.addMember(conversationId, coder.id);
     const trigger = app.messages.create({ conversationId, authorKind: 'user', content: 'Hi' });
     runner.handleUserMessage(trigger);
@@ -321,7 +325,7 @@ describe('agent replies', () => {
     await runner.idle();
     expect(agentMessages()[0]!.status).toBe('streaming');
 
-    const next = new AgentRunner(db, events, providers, changeSets);
+    const next = new AgentRunner(db, events, providers, changeSets, tasks);
     expect(next.recoverInterrupted()).toBe(1);
     expect(agentMessages()[0]).toMatchObject({ status: 'error', error: expect.stringContaining('Interrupted') });
   });
@@ -450,7 +454,7 @@ describe('tool use', () => {
     const talker = await makeAgent('talker', { toolAccess: 'none' });
     await say('@reader hi');
     await say('@talker hi');
-    expect(fake.requests[0]!.tools!.map((t) => t.name)).toEqual(['list_files', 'read_file', 'search_files']);
+    expect(fake.requests[0]!.tools!.map((t) => t.name)).toEqual(['list_files', 'read_file', 'search_files', 'list_tasks', 'create_task', 'update_task']);
     expect(fake.requests[0]!.system).toContain('but not change files');
     expect(fake.requests[1]!.tools).toBeUndefined();
     expect(fake.requests[1]!.system).toContain("can't read or change the project's files");
@@ -511,6 +515,156 @@ describe('tool use', () => {
     expect((reviewerRequest.messages.at(-1) as { results: { content: string }[] }).results[0]!.content).toBe('step 1');
     const [first, second] = agentMessages();
     expect(first!.changeSetId).toBe(second!.changeSetId); // one pending set per conversation
+  });
+});
+
+describe('agents talking to each other', () => {
+  /** Each agent answers with the text `say(agentName, call)` returns. */
+  const byAgent = (say: (name: string, call: number) => string): Script => async (request, call) => {
+    const name = /You are @(\S+?),/.exec(request.system)![1]!;
+    request.onText(say(name, call));
+    return { stopReason: 'end' };
+  };
+  const authors = () => app.listMessages(conversationId).messages.filter((m) => m.authorKind !== 'user').map((m) => m.authorName ?? 'system');
+
+  it('lets an agent hand over to another agent in the conversation', async () => {
+    const coder = await makeAgent('coder');
+    const reviewer = await makeAgent('reviewer');
+    await makeAgent('outsider');
+    agentService.addMember(conversationId, coder.id);
+    agentService.addMember(conversationId, reviewer.id);
+    fake.script = byAgent((name) =>
+      name === 'coder' ? 'Done. @reviewer please check. Not you, @outsider, and not me, @coder.' : 'Looks good.'
+    );
+    await say('@coder build it');
+
+    expect(authors()).toEqual(['coder', 'reviewer']);
+    const reviewerRequest = fake.requests[1]!;
+    expect(reviewerRequest.messages).toEqual([
+      { role: 'user', content: '@coder build it\n\n[@coder]: Done. @reviewer please check. Not you, @outsider, and not me, @coder.' }
+    ]);
+    expect(reviewerRequest.system).toContain('To ask one of them to act, mention it with @name');
+    // An agent outside the conversation is not pulled in by another agent.
+    expect(agentService.members(conversationId).map((a) => a.name)).toEqual(['coder', 'reviewer']);
+  });
+
+  it('stops agents that keep handing over to each other', async () => {
+    const ping = await makeAgent('ping');
+    const pong = await makeAgent('pong');
+    agentService.addMember(conversationId, ping.id);
+    agentService.addMember(conversationId, pong.id);
+    fake.script = byAgent((name) => (name === 'ping' ? 'Over to you, @pong.' : 'Back to you, @ping.'));
+    await say('@ping start');
+
+    expect(authors()).toEqual(['ping', 'pong', 'ping', 'pong', 'ping', 'system']);
+    const notice = app.listMessages(conversationId).messages.at(-1)!;
+    expect(notice).toMatchObject({ authorKind: 'system', status: 'complete' });
+    expect(notice.content).toBe(
+      '@pong was not asked to reply: agents have handed the conversation to each other 4 times in a row. Mention an agent to continue.'
+    );
+    // A new message from the person starts a new chain.
+    fake.script = byAgent(() => 'Quiet now.');
+    await say('@pong one more');
+    expect(authors().at(-1)).toBe('pong');
+  });
+
+  it('limits how many replies one message can lead to', async () => {
+    const names = ['a1', 'a2', 'a3', 'a4'];
+    for (const name of names) agentService.addMember(conversationId, (await makeAgent(name)).id);
+    // Everyone asks everyone else, so the chain fans out quickly.
+    fake.script = byAgent((name) => names.filter((n) => n !== name).map((n) => `@${n}`).join(' '));
+    await say('@a1 go');
+    const replies = authors().filter((a) => a !== 'system');
+    expect(replies).toHaveLength(12);
+    expect(app.listMessages(conversationId).messages.at(-1)!.content).toContain('has already led to 12 agent replies');
+  });
+
+  it('only passes on finished replies', async () => {
+    const coder = await makeAgent('coder');
+    const reviewer = await makeAgent('reviewer');
+    agentService.addMember(conversationId, coder.id);
+    agentService.addMember(conversationId, reviewer.id);
+    fake.script = async (request) => {
+      request.onText('Half done, @reviewer');
+      throw new ProviderError('Rate limited.');
+    };
+    await say('@coder go');
+    expect(authors()).toEqual(['coder']);
+  });
+
+  it('stops a whole conversation, including replies waiting their turn', async () => {
+    await makeAgent('coder');
+    await makeAgent('reviewer');
+    fake.script = hangAfter('working');
+    app.sendUserMessage(conversationId, '@coder @reviewer go');
+    await vi.waitFor(() => expect(agentMessages()[0]!.content).toBe('working'));
+    runner.cancelConversation(conversationId);
+    await runner.idle();
+    expect(agentMessages().map((m) => [m.authorName, m.status])).toEqual([
+      ['coder', 'cancelled'],
+      ['reviewer', 'cancelled']
+    ]);
+    expect(fake.requests).toHaveLength(1); // the waiting reply never called the model
+  });
+});
+
+describe('tasks', () => {
+  const workspaceId = () => app.workspaces.list()[0]!.id;
+
+  it('numbers tasks per workspace and tracks assignees', async () => {
+    const coder = await makeAgent('coder');
+    const first = tasks.create(workspaceId(), { title: '  Set up   CI ', assignee: { kind: 'agent', agentId: coder.id } });
+    const second = tasks.create(workspaceId(), { title: 'Write docs', notes: 'README first', assignee: { kind: 'user' } });
+    expect([first.number, second.number]).toEqual([1, 2]);
+    expect(first).toMatchObject({ title: 'Set up CI', status: 'todo', createdBy: 'you', assignee: { kind: 'agent', name: 'coder' } });
+    expect(events.events).toContainEqual({ type: 'tasks.changed', workspaceId: workspaceId() });
+
+    expect(tasks.update(first.id, { status: 'done' }).status).toBe('done');
+    expect(tasks.openTasks(workspaceId()).map((t) => t.number)).toEqual([2]);
+    expect(() => tasks.create(workspaceId(), { title: ' ' })).toThrow(/needs a title/);
+
+    // Removing the agent leaves its tasks unassigned; deleted numbers are not reused.
+    agentService.remove(coder.id);
+    expect(tasks.list(workspaceId())[0]!.assignee).toBeNull();
+    tasks.remove(second.id);
+    expect(tasks.create(workspaceId(), { title: 'Next' }).number).toBe(2);
+  });
+
+  it('gives agents task tools and shows them the open tasks', async () => {
+    const coder = await makeAgent('coder');
+    const reviewer = await makeAgent('reviewer');
+    agentService.addMember(conversationId, coder.id);
+    tasks.create(workspaceId(), { title: 'Existing task', assignee: { kind: 'user' } });
+    fake.script = async (request, n) => {
+      if (n === 1) {
+        return {
+          stopReason: 'tool_use',
+          toolCalls: [
+            { id: 't1', name: 'create_task', input: { title: 'Review the parser', notes: 'Focus on errors', assignee: '@reviewer' } },
+            { id: 't2', name: 'update_task', input: { task: 1, status: 'doing' } },
+            { id: 't3', name: 'update_task', input: { task: 9, status: 'done' } },
+            { id: 't4', name: 'create_task', input: { title: 'Nope', assignee: '@ghost' } }
+          ]
+        };
+      }
+      if (n === 2) return { stopReason: 'tool_use', toolCalls: [{ id: 't5', name: 'list_tasks', input: {} }] };
+      request.onText('Planned.');
+      return { stopReason: 'end' };
+    };
+    await say('Plan the work');
+
+    expect(fake.requests[0]!.system).toContain('Open tasks:\n#1 [to do] Existing task (the user)');
+    const results = (fake.requests[1]!.messages.at(-1) as { results: { content: string; isError: boolean }[] }).results;
+    expect(results.map((r) => [r.isError, r.content])).toEqual([
+      [false, 'Created task #2.'],
+      [false, 'Updated: #1 [in progress] Existing task (the user)'],
+      [true, 'There is no task #9. Use list_tasks to see the tasks.'],
+      [true, 'There is no agent named @ghost. Assign to @coder, @reviewer, "user" or leave it empty.']
+    ]);
+    const listed = (fake.requests[2]!.messages.at(-1) as { results: { content: string }[] }).results[0]!.content;
+    expect(listed).toBe('#1 [in progress] Existing task (the user)\n#2 [to do] Review the parser (@reviewer)\n    Focus on errors');
+    expect(tasks.list(workspaceId())[1]).toMatchObject({ createdBy: '@coder', conversationId, assignee: { kind: 'agent', agentId: reviewer.id } });
+    expect(runner.steps(agentMessages()[0]!.runId!).map((s) => s.target)).toEqual(['Review the parser', '#1 → doing', '#9 → done', 'Nope', 'open']);
   });
 });
 

@@ -13,12 +13,16 @@ const MAX_MODEL = 200;
 export const MAX_STEPS = 200;
 export const DEFAULT_MAX_STEPS = 25;
 
-/** `@name` mentions in a message, without duplicates (case-insensitive), in order. */
+/**
+ * `@name` mentions in a message, without duplicates (case-insensitive), in order. Mentions in
+ * code (``` blocks and `inline`) don't count: `@Component` in a snippet is not a request.
+ */
 export function parseMentions(text: string): string[] {
   const seen = new Set<string>();
   const names: string[] = [];
+  const prose = text.replace(/```[\s\S]*?(?:```|$)/g, ' ').replace(/`[^`\n]*`/g, ' ');
   // Not preceded by a word character or '@', so e-mail addresses don't count.
-  for (const match of text.matchAll(/(?<![\w@])@([A-Za-z][A-Za-z0-9_-]{0,31})/g)) {
+  for (const match of prose.matchAll(/(?<![\w@])@([A-Za-z][A-Za-z0-9_-]{0,31})/g)) {
     const name = match[1]!.replace(/[-_]+$/, '');
     if (!seen.has(name.toLowerCase())) {
       seen.add(name.toLowerCase());

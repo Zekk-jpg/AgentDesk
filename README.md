@@ -47,11 +47,12 @@ src/
     db/                SQLite (node:sqlite) + migrations
     repositories/      one class per table group, plain SQL
     providers/         model adapters: Anthropic SDK, OpenAI SDK (OpenAI, OpenRouter, local servers)
-    agent/tools.ts     the agent's file tools (zod schemas, results the model can act on)
+    agent/tools.ts     the agent's file and task tools (zod schemas, results the model can act on)
     workspace/         path sandbox + a run's view of the files (changes kept off disk)
     services/          application logic (no Electron imports, unit-tested): workspaces,
                        providers, agents, the agent runner (routing, tool loop, streaming,
-                       cancel) and change sets (apply / reject / revert, conflicts)
+                       cancel, agent-to-agent hand-over), change sets (apply / reject /
+                       revert, conflicts) and the task board
     secrets/           OS-encrypted secret store (Electron safeStorage)
   preload/index.ts     sandboxed bridge: exposes window.agentDesk
   renderer/            React UI (no Node access); data via TanStack Query + events

@@ -5,9 +5,9 @@ import type { Agent, Provider, ToolAccess } from '../../shared/domain';
 import { cacheAgent, errorText, useAgents, useProviders } from './data';
 
 const ACCESS_LABEL: Record<ToolAccess, string> = {
-  write: 'Read and change files',
-  read: 'Read files only',
-  none: 'No file access'
+  write: 'Read and change files, tasks',
+  read: 'Read files, tasks',
+  none: 'No tools (chat only)'
 };
 
 /** A sensible first model per provider kind; the user can pick any other. */
@@ -186,7 +186,7 @@ function AgentForm({ agent, providers, onDone }: { agent?: Agent; providers: Pro
           <input value={form.description} onChange={(e) => set('description', e.target.value)} placeholder="What this agent is for" />
         </label>
         <label>
-          Project files
+          Tools
           <select value={form.toolAccess} onChange={(e) => set('toolAccess', e.target.value as ToolAccess)}>
             {(Object.keys(ACCESS_LABEL) as ToolAccess[]).map((access) => (
               <option key={access} value={access}>

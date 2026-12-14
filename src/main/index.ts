@@ -12,6 +12,7 @@ import { AgentService } from './services/agentService';
 import { AppServices } from './services/appServices';
 import { ChangeSetService } from './services/changeSetService';
 import { ProviderService } from './services/providerService';
+import { TaskService } from './services/taskService';
 import type { EventSink } from './services/events';
 
 const isDev = !app.isPackaged;
@@ -105,14 +106,15 @@ if (!app.requestSingleInstanceLock()) {
     const providers = new ProviderService(db, secrets, broadcast, createProvider);
     const agents = new AgentService(db, broadcast);
     const changeSets = new ChangeSetService(db, broadcast);
-    const agentRunner = new AgentRunner(db, broadcast, providers, changeSets);
+    const tasks = new TaskService(db, broadcast);
+    const agentRunner = new AgentRunner(db, broadcast, providers, changeSets, tasks);
     runner = agentRunner;
     agentRunner.recoverInterrupted();
     const services = new AppServices(db, broadcast, {
       afterUserMessage: (message) => agentRunner.handleUserMessage(message),
       beforeConversationsRemoved: (ids) => agentRunner.cancelConversations(ids)
     });
-    registerIpc({ dataDir, services, providers, agents, runner: agentRunner, changeSets, isTrustedUrl });
+    registerIpc({ dataDir, services, providers, agents, runner: agentRunner, changeSets, tasks, isTrustedUrl });
     providers.importLegacyKeys().catch((error: unknown) => console.error('[providers] importing saved keys failed:', error));
 
     createMainWindow();

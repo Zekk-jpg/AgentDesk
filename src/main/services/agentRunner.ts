@@ -1,5 +1,5 @@
 import type { Agent, Message, MessageStatus, TokenUsage, ToolStep } from '../../shared/domain';
-import { parseTextualToolCall, prepareCall, toolSpecs, toolsFor } from '../agent/tools';
+import { describeTask, parseTextualToolCall, prepareCall, toolSpecs, toolsFor, type ToolContext } from '../agent/tools';
 import { transaction, type Db } from '../db/sqlite';
 import { ProviderError, type ChatMessage, type ChatRequest, type ChatResult, type ToolCall, type ToolResult } from '../providers';
 import { AgentRepository } from '../repositories/agentRepository';
@@ -15,6 +15,7 @@ import type { ChangeSetService } from './changeSetService';
 import { UserError } from './errors';
 import type { EventSink } from './events';
 import type { ProviderService } from './providerService';
+import type { TaskService } from './taskService';
 
 export interface RunnerOptions {
   /** How often streamed text is saved and pushed to the UI. */
@@ -22,6 +23,21 @@ export interface RunnerOptions {
   /** How many earlier messages an agent sees. */
   contextMessages?: number;
 }
+
+/** Where a run sits in a chain of agents mentioning each other. */
+interface Chain {
+  /** 0 for a reply to a person; n for the n-th agent in a row. */
+  depth: number;
+  /** The person's message that started it all. */
+  rootMessageId: string;
+}
+
+/** How many agents in a row may hand the conversation on before a person must step in. */
+export const MAX_CHAIN_DEPTH = 4;
+/** How many agent replies one message from a person may lead to in total. */
+export const MAX_RUNS_PER_MESSAGE = 12;
+/** Open tasks listed in an agent's instructions. */
+const TASKS_IN_PROMPT = 30;
 
 interface ActiveRun {
   controller: AbortController;
@@ -67,6 +83,7 @@ export class AgentRunner {
     private readonly events: EventSink,
     private readonly providers: Pick<ProviderService, 'resolve'>,
     private readonly changeSets: ChangeSetService,
+    private readonly taskService: TaskService,
     options: RunnerOptions = {}
   ) {
     this.agents = new AgentRepository(db);
@@ -109,10 +126,47 @@ export class AgentRunner {
   /** Starts a run for each agent that should answer; returns their run ids. */
   handleUserMessage(message: Message): string[] {
     if (this.closed || message.authorKind !== 'user') return [];
-    return this.pickResponders(message).map((agent) => this.startRun(agent, message));
+    const chain: Chain = { depth: 0, rootMessageId: message.id };
+    return this.pickResponders(message).map((agent) => this.startRun(agent, message, chain));
   }
 
-  private startRun(agent: Agent, trigger: Message): string {
+  /**
+   * After an agent's reply: the other agents of the conversation it @mentioned answer next,
+   * within the chain limits. Mentions of agents outside the conversation are ignored.
+   */
+  private passOn(from: Agent, reply: Message, chain: Chain): void {
+    const members = this.agents.listMembers(reply.conversationId);
+    const targets = parseMentions(reply.content)
+      .map((name) => members.find((m) => m.name.toLowerCase() === name.toLowerCase()))
+      .filter((agent): agent is Agent => agent !== undefined && agent.id !== from.id);
+    if (targets.length === 0) return;
+
+    const next: Chain = { depth: chain.depth + 1, rootMessageId: chain.rootMessageId };
+    const budget = MAX_RUNS_PER_MESSAGE - this.runs.countByRoot(chain.rootMessageId);
+    const allowed = next.depth > MAX_CHAIN_DEPTH ? [] : targets.slice(0, Math.max(0, budget));
+    for (const agent of allowed) this.startRun(agent, reply, next);
+
+    const skipped = targets.slice(allowed.length);
+    if (skipped.length > 0) {
+      const names = skipped.map((a) => `@${a.name}`).join(', ');
+      const why =
+        next.depth > MAX_CHAIN_DEPTH
+          ? `agents have handed the conversation to each other ${MAX_CHAIN_DEPTH} times in a row`
+          : `your last message has already led to ${MAX_RUNS_PER_MESSAGE} agent replies`;
+      this.systemMessage(reply.conversationId, `${names} ${skipped.length === 1 ? 'was' : 'were'} not asked to reply: ${why}. Mention an agent to continue.`);
+    }
+  }
+
+  private systemMessage(conversationId: string, content: string): void {
+    const message = transaction(this.db, () => {
+      const created = this.messages.create({ conversationId, authorKind: 'system', content, status: 'complete' });
+      this.conversations.touch(conversationId);
+      return created;
+    });
+    this.events.emit({ type: 'message.created', message });
+  }
+
+  private startRun(agent: Agent, trigger: Message, chain: Chain): string {
     const conversationId = trigger.conversationId;
     const { runId, message } = transaction(this.db, () => {
       const id = this.runs.create({
@@ -120,7 +174,9 @@ export class AgentRunner {
         agentId: agent.id,
         triggerMessageId: trigger.id,
         providerKind: agent.providerId ? (this.providerRecords.get(agent.providerId)?.kind ?? null) : null,
-        model: agent.model
+        model: agent.model,
+        depth: chain.depth,
+        rootMessageId: chain.rootMessageId
       });
       const created = this.messages.create({
         conversationId,
@@ -142,7 +198,7 @@ export class AgentRunner {
     // Runs in a conversation take turns: each sees the replies (and changes) before it.
     const previous = this.queues.get(conversationId) ?? Promise.resolve();
     const done = previous
-      .then(() => this.execute(runId, agent, trigger, message.id, controller.signal))
+      .then(() => this.execute(runId, agent, trigger, message.id, chain, controller.signal))
       .finally(() => {
         this.active.delete(runId);
         if (this.queues.get(conversationId) === done) this.queues.delete(conversationId);
@@ -152,7 +208,14 @@ export class AgentRunner {
     return runId;
   }
 
-  private async execute(runId: string, agent: Agent, trigger: Message, messageId: string, signal: AbortSignal): Promise<void> {
+  private async execute(
+    runId: string,
+    agent: Agent,
+    trigger: Message,
+    messageId: string,
+    chain: Chain,
+    signal: AbortSignal
+  ): Promise<void> {
     let text = '';
     /** Where the current model call's text starts (to drop it if the call is retried). */
     let turnStart = 0;
@@ -173,6 +236,7 @@ export class AgentRunner {
     let error: string | null = null;
     let usage: TokenUsage | null = null;
     let view: FileView | null = null;
+    let toolContext: ToolContext | null = null;
     const conversation = this.conversations.get(trigger.conversationId);
 
     try {
@@ -185,6 +249,7 @@ export class AgentRunner {
       if (tools.length) {
         const sandbox = this.changeSets.sandboxFor(conversation.workspaceId);
         view = new FileView(sandbox, this.changeSets.pendingFiles(conversation.id));
+        toolContext = { view, tasks: this.taskService.forAgent(conversation.workspaceId, conversation.id, agent.name) };
       }
       const specs = toolSpecs(tools);
       const history: ChatMessage[] = this.context(agent, trigger);
@@ -256,7 +321,7 @@ export class AgentRunner {
           break;
         }
 
-        const results = this.runTools(runId, conversation.id, iteration, tools, view!, calls);
+        const results = this.runTools(runId, conversation.id, iteration, tools, toolContext!, calls);
         const note = iteration === agent.maxSteps ? WRAP_UP : undefined;
         if (textual) {
           history.push({ role: 'assistant', content: result.text });
@@ -321,6 +386,7 @@ export class AgentRunner {
     });
     const final = this.messages.get(messageId);
     if (final) this.events.emit({ type: 'message.updated', message: final });
+    if (final && status === 'complete') this.passOn(agent, final, chain);
   }
 
   private runTools(
@@ -328,11 +394,11 @@ export class AgentRunner {
     conversationId: string,
     iteration: number,
     tools: ReturnType<typeof toolsFor>,
-    view: FileView,
+    ctx: ToolContext,
     calls: ToolCall[]
   ): ToolResult[] {
     return calls.map((call) => {
-      const prepared = prepareCall(tools, view, call.name, call.input);
+      const prepared = prepareCall(tools, ctx, call.name, call.input);
       let step: ToolStep = this.toolCalls.start({ runId, iteration, name: call.name, target: prepared.target, input: call.input });
       this.events.emit({ type: 'run.step', conversationId, step });
       const started = performance.now();
@@ -372,12 +438,23 @@ export class AgentRunner {
       `You are @${agent.name}, an AI agent in AgentDesk, a desktop app where a person and AI agents work together on software projects.`,
       workspace && conversation ? `This conversation is #${conversation.title} in the project "${workspace.name}".` : '',
       others.length > 0
-        ? `Other agents here: ${others.map((a) => `@${a.name}`).join(', ')}. Their messages appear as "[@name]: ...".`
+        ? `Other agents here: ${others.map((a) => `@${a.name}`).join(', ')}. Their messages appear as "[@name]: ...". To ask one of them to act, mention it with @name in your reply; it answers after you. Mention an agent only when you want it to do something.`
         : '',
       fileLine,
+      hasTools && workspace ? this.taskLines(workspace.id) : '',
       'Reply in Markdown.'
     ].filter(Boolean);
     return agent.systemPrompt ? `${agent.systemPrompt}\n\n${lines.join('\n')}` : lines.join('\n');
+  }
+
+  private taskLines(workspaceId: string): string {
+    const open = this.taskService.openTasks(workspaceId);
+    const head =
+      'The project has a shared task board (list_tasks, create_task, update_task). Use it to plan and hand off work that takes several steps or agents, and keep the status of tasks you work on current.';
+    if (open.length === 0) return head;
+    const shown = open.slice(0, TASKS_IN_PROMPT).map((t) => describeTask(t).split('\n')[0]);
+    const more = open.length > shown.length ? `\n(${open.length - shown.length} more; use list_tasks)` : '';
+    return `${head}\nOpen tasks:\n${shown.join('\n')}${more}`;
   }
 
   /** Recent finished messages as a chat transcript from this agent's point of view. */
@@ -414,6 +491,11 @@ export class AgentRunner {
   isConversationBusy(conversationId: string): boolean {
     for (const run of this.active.values()) if (run.conversationId === conversationId) return true;
     return false;
+  }
+
+  /** Stops every reply in a conversation, including ones waiting their turn. */
+  cancelConversation(conversationId: string): void {
+    this.cancelConversations([conversationId]);
   }
 
   isRunning(runId: string): boolean {

@@ -13,12 +13,14 @@ export class RunRepository {
     triggerMessageId: string;
     providerKind: ProviderKind | null;
     model: string;
+    depth: number;
+    rootMessageId: string;
   }): string {
     const id = newId();
     runNamed(
       this.db,
-      `INSERT INTO agent_runs (id, conversation_id, agent_id, trigger_message_id, provider_kind, model, status, started_at)
-       VALUES (@id, @conversationId, @agentId, @triggerMessageId, @providerKind, @model, 'running', @startedAt)`,
+      `INSERT INTO agent_runs (id, conversation_id, agent_id, trigger_message_id, provider_kind, model, status, started_at, depth, root_message_id)
+       VALUES (@id, @conversationId, @agentId, @triggerMessageId, @providerKind, @model, 'running', @startedAt, @depth, @rootMessageId)`,
       { ...input, id, startedAt: nowIso() }
     );
     return id;
@@ -39,6 +41,12 @@ export class RunRepository {
       }
     );
   }
+
+  /** How many agent replies a person's message has led to so far. */
+  countByRoot(rootMessageId: string): number {
+    return Number(this.db.prepare('SELECT count(*) AS n FROM agent_runs WHERE root_message_id = ?').get(rootMessageId)!.n);
+  }
+
 
   setChangeSet(runId: string, changeSetId: string | null): void {
     this.db.prepare('UPDATE agent_runs SET change_set_id = ? WHERE id = ?').run(changeSetId, runId);

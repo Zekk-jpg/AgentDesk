@@ -177,6 +177,33 @@ export const migrations: readonly Migration[] = [
       );
       CREATE INDEX idx_tool_calls_run ON tool_calls(run_id);
     `
+  },
+  {
+    id: 5,
+    name: 'agent_chains_and_tasks',
+    sql: `
+      -- depth: 0 for a reply to a person, n for the n-th agent in a chain of agent mentions.
+      -- root_message_id: the person's message that started the chain.
+      ALTER TABLE agent_runs ADD COLUMN depth INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE agent_runs ADD COLUMN root_message_id TEXT;
+      CREATE INDEX idx_agent_runs_root ON agent_runs(root_message_id);
+
+      CREATE TABLE tasks (
+        id                TEXT PRIMARY KEY,
+        workspace_id      TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        number            INTEGER NOT NULL,
+        title             TEXT NOT NULL,
+        notes             TEXT NOT NULL DEFAULT '',
+        status            TEXT NOT NULL CHECK (status IN ('todo', 'doing', 'done')),
+        assignee_kind     TEXT CHECK (assignee_kind IN ('user', 'agent')),
+        assignee_agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
+        created_by        TEXT NOT NULL,
+        conversation_id   TEXT REFERENCES conversations(id) ON DELETE SET NULL,
+        created_at        TEXT NOT NULL,
+        updated_at        TEXT NOT NULL,
+        UNIQUE (workspace_id, number)
+      );
+    `
   }
 ];
 

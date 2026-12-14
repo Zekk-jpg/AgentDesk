@@ -1,0 +1,193 @@
+import { useState, type FormEvent } from 'react';
+import type { TaskAssigneeInput } from '../../shared/api';
+import type { Agent, Task, TaskStatus, Workspace } from '../../shared/domain';
+import { errorText, useAgents, useTasks } from './data';
+
+const COLUMNS: { status: TaskStatus; label: string }[] = [
+  { status: 'doing', label: 'In progress' },
+  { status: 'todo', label: 'To do' },
+  { status: 'done', label: 'Done' }
+];
+
+/** Select value for an assignee: '' (nobody), 'user', or an agent id. */
+const assigneeValue = (task: Task) => (!task.assignee ? '' : task.assignee.kind === 'user' ? 'user' : task.assignee.agentId);
+const toAssignee = (value: string): TaskAssigneeInput =>
+  value === '' ? null : value === 'user' ? { kind: 'user' } : { kind: 'agent', agentId: value };
+
+export function TasksPanel({ workspace, conversationId }: { workspace: Workspace; conversationId: string | null }) {
+  const tasks = useTasks(workspace.id);
+  const agents = useAgents().data ?? [];
+  const [title, setTitle] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [showDone, setShowDone] = useState(false);
+
+  const act = async (action: () => Promise<unknown>) => {
+    setError(null);
+    try {
+      await action();
+      return true;
+    } catch (err) {
+      setError(errorText(err));
+      return false;
+    }
+  };
+
+  const add = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!title.trim()) return;
+    if (await act(() => window.agentDesk.tasks.create(workspace.id, { title }))) setTitle('');
+  };
+
+  if (tasks.isError) return <p className="error">{errorText(tasks.error)}</p>;
+  const list = tasks.data ?? [];
+
+  return (
+    <div className="tasks">
+      <form className="task-add" onSubmit={add}>
+        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="New task…" aria-label="New task title" />
+        <button type="submit" className="small-btn" disabled={!title.trim()}>
+          Add
+        </button>
+      </form>
+      {error && <p className="error small">{error}</p>}
+      {tasks.isSuccess && list.length === 0 && (
+        <p className="muted small">
+          No tasks yet. Add one here, or ask an agent to plan the work; agents with tools can create and update tasks.
+        </p>
+      )}
+      {COLUMNS.map(({ status, label }) => {
+        const group = list.filter((t) => t.status === status);
+        if (group.length === 0) return null;
+        const folded = status === 'done' && !showDone;
+        return (
+          <section key={status} className="task-group" aria-label={label}>
+            <h3 className="field-label">
+              {status === 'done' ? (
+                <button className="link-btn" onClick={() => setShowDone(!showDone)} aria-expanded={!folded}>
+                  {folded ? '▸' : '▾'} {label} ({group.length})
+                </button>
+              ) : (
+                `${label} (${group.length})`
+              )}
+            </h3>
+            {!folded &&
+              group.map((task) => (
+                <TaskItem key={task.id} task={task} agents={agents} conversationId={conversationId} act={act} />
+              ))}
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+function TaskItem({
+  task,
+  agents,
+  conversationId,
+  act
+}: {
+  task: Task;
+  agents: Agent[];
+  conversationId: string | null;
+  act(action: () => Promise<unknown>): Promise<boolean>;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [title, setTitle] = useState(task.title);
+  const [notes, setNotes] = useState(task.notes);
+  const update = (changes: Parameters<typeof window.agentDesk.tasks.update>[1]) =>
+    act(() => window.agentDesk.tasks.update(task.id, changes));
+
+  const save = async (event: FormEvent) => {
+    event.preventDefault();
+    if (await update({ title, notes })) setEditing(false);
+  };
+
+  const remove = () => {
+    if (window.confirm(`Delete task #${task.number} "${task.title}"?`)) void act(() => window.agentDesk.tasks.remove(task.id));
+  };
+
+  const agent = task.assignee?.kind === 'agent' ? task.assignee : null;
+  const ask = () =>
+    act(() =>
+      window.agentDesk.messages.send(conversationId!, `@${agent!.name} please work on task #${task.number}: ${task.title}`)
+    );
+
+  if (editing) {
+    return (
+      <form className="task task-edit" onSubmit={save}>
+        <input value={title} onChange={(e) => setTitle(e.target.value)} aria-label="Title" autoFocus />
+        <textarea rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Notes" aria-label="Notes" />
+        <div className="form-actions">
+          <button type="submit" className="small-btn" disabled={!title.trim()}>
+            Save
+          </button>
+          <button
+            type="button"
+            className="secondary small-btn"
+            onClick={() => {
+              setTitle(task.title);
+              setNotes(task.notes);
+              setEditing(false);
+            }}
+          >
+            Cancel
+          </button>
+        </div>
+      </form>
+    );
+  }
+
+  return (
+    <article className={`task task-${task.status}`}>
+      <div className="task-head">
+        <input
+          type="checkbox"
+          checked={task.status === 'done'}
+          aria-label={task.status === 'done' ? 'Mark as not done' : 'Mark as done'}
+          onChange={(e) => void update({ status: e.target.checked ? 'done' : 'todo' })}
+        />
+        <span className="task-title" onDoubleClick={() => setEditing(true)} title="Double-click to edit">
+          <span className="muted">#{task.number}</span> {task.title}
+        </span>
+      </div>
+      {task.notes && <p className="muted small task-notes">{task.notes}</p>}
+      <div className="task-meta">
+        <select
+          value={task.status}
+          aria-label="Status"
+          onChange={(e) => void update({ status: e.target.value as TaskStatus })}
+        >
+          <option value="todo">To do</option>
+          <option value="doing">In progress</option>
+          <option value="done">Done</option>
+        </select>
+        <select value={assigneeValue(task)} aria-label="Assignee" onChange={(e) => void update({ assignee: toAssignee(e.target.value) })}>
+          <option value="">Unassigned</option>
+          <option value="user">You</option>
+          {agents.map((a) => (
+            <option key={a.id} value={a.id}>
+              @{a.name}
+            </option>
+          ))}
+        </select>
+        {agent && conversationId && task.status !== 'done' && (
+          <button className="secondary small-btn" onClick={() => void ask()} title={`Ask @${agent.name} in this conversation`}>
+            Ask
+          </button>
+        )}
+        <span className="task-actions">
+          <button className="icon-btn small" onClick={() => setEditing(true)} aria-label={`Edit task #${task.number}`} title="Edit">
+            ✎
+          </button>
+          <button className="icon-btn small" onClick={remove} aria-label={`Delete task #${task.number}`} title="Delete">
+            ×
+          </button>
+        </span>
+      </div>
+      <p className="muted small task-by">
+        by {task.createdBy}
+      </p>
+    </article>
+  );
+}

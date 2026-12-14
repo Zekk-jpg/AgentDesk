@@ -22,6 +22,7 @@ describe('migrations', () => {
       'messages',
       'providers',
       'schema_migrations',
+      'tasks',
       'tool_calls',
       'workspaces'
     ]);

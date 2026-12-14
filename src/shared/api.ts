@@ -16,6 +16,8 @@ import type {
   Message,
   Provider,
   ProviderKind,
+  Task,
+  TaskStatus,
   ToolAccess,
   ToolStep,
   Workspace
@@ -51,6 +53,16 @@ export interface AgentInput {
   model: string;
   toolAccess?: ToolAccess;
   maxSteps?: number;
+}
+
+/** Who a task is for, as the UI sets it. */
+export type TaskAssigneeInput = null | { kind: 'user' } | { kind: 'agent'; agentId: string };
+
+export interface TaskInput {
+  title: string;
+  notes?: string;
+  status?: TaskStatus;
+  assignee?: TaskAssigneeInput;
 }
 
 export interface AgentDeskApi {
@@ -105,6 +117,8 @@ export interface AgentDeskApi {
   runs: {
     /** Stops an agent's reply; what it wrote so far is kept. */
     cancel(runId: string): Promise<void>;
+    /** Stops every reply in a conversation, including those waiting their turn. */
+    cancelConversation(conversationId: string): Promise<void>;
     /** The tool calls a reply made, in order. */
     steps(runId: string): Promise<ToolStep[]>;
   };
@@ -118,6 +132,13 @@ export interface AgentDeskApi {
     apply(id: string, options?: { force?: boolean }): Promise<ApplyResult>;
     reject(id: string): Promise<void>;
     revert(id: string, options?: { force?: boolean }): Promise<ApplyResult>;
+  };
+  /** The workspace task board, shared with the agents. */
+  tasks: {
+    list(workspaceId: string): Promise<Task[]>;
+    create(workspaceId: string, input: TaskInput): Promise<Task>;
+    update(id: string, changes: Partial<TaskInput>): Promise<Task>;
+    remove(id: string): Promise<void>;
   };
   /** Subscribes to events pushed by the main process; returns an unsubscribe function. */
   onEvent(listener: (event: AppEvent) => void): () => void;
@@ -151,6 +172,11 @@ export const IpcChannel = {
   agentsRemoveMember: 'agents:remove-member',
   runsCancel: 'runs:cancel',
   runsSteps: 'runs:steps',
+  runsCancelConversation: 'runs:cancel-conversation',
+  tasksList: 'tasks:list',
+  tasksCreate: 'tasks:create',
+  tasksUpdate: 'tasks:update',
+  tasksRemove: 'tasks:remove',
   changeSetsList: 'change-sets:list',
   changeSetsGet: 'change-sets:get',
   changeSetsApply: 'change-sets:apply',

@@ -70,7 +70,7 @@ change-set updates). Every IPC input is validated with zod in the main process.
 
 - Read: `list_files`, `read_file`, `search_files`
 - Write (into the overlay): `write_file` (creates folders as needed), `edit_file`, `delete_file`
-- Tasks: `create_task`, `update_task`
+- Tasks: `list_tasks`, `create_task`, `update_task`
 - Later: `run_command`, with per-command approval
 
 ## UI
@@ -84,7 +84,7 @@ Libraries: `react-markdown` + `shiki`, TanStack Query. Diffs use a small built-i
 
 ## Phases
 
-Each phase ends with something that runs, with tests. Done: phases 1, 2 and 3.
+Each phase ends with something that runs, with tests. Done: phases 1 to 4.
 
 1. **Foundation and CI:** workspaces (pick a folder), conversations, human-only messages,
    three-column layout, main→renderer events; GitHub Actions running typecheck, tests and a
@@ -113,6 +113,17 @@ Each phase ends with something that runs, with tests. Done: phases 1, 2 and 3.
      after a confirmation.
 4. **Multiple agents and tasks:** several agents per conversation, agent-to-agent mentions,
    task board.
+   - A finished reply's `@mentions` of other agents in the conversation start them, after it
+     (mentions in code don't count; agents can't pull in agents from outside the
+     conversation). Limits: 4 hand-overs in a row and 12 agent replies per message from the
+     person; when a limit stops a chain, a system note in the conversation says so.
+   - Replies queued behind another show "waiting for its turn"; Stop all cancels every reply
+     in the conversation, queued ones included.
+   - Tasks are per workspace and numbered (#1, #2, …). Agents with tools get `list_tasks`,
+     `create_task` and `update_task`, and see the open tasks in their instructions; task
+     changes take effect at once (they are not file changes). Assigning a task doesn't start
+     the agent; the board's Ask button sends it a message.
+   - "No tools" agents get no tools at all, so models without tool calling still work.
 5. **Local models and context:** starting vLLM/Ollama, conversation summaries, image
    attachments (vision).
 6. **Distribution:** icons, code signing, auto-update, installers for all three systems.

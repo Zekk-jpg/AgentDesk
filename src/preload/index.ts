@@ -45,7 +45,14 @@ const api: AgentDeskApi = {
   },
   runs: {
     cancel: (runId) => invoke(IpcChannel.runsCancel, runId),
-    steps: (runId) => invoke(IpcChannel.runsSteps, runId)
+    steps: (runId) => invoke(IpcChannel.runsSteps, runId),
+    cancelConversation: (conversationId) => invoke(IpcChannel.runsCancelConversation, conversationId)
+  },
+  tasks: {
+    list: (workspaceId) => invoke(IpcChannel.tasksList, workspaceId),
+    create: (workspaceId, input) => invoke(IpcChannel.tasksCreate, workspaceId, input),
+    update: (id, changes) => invoke(IpcChannel.tasksUpdate, id, changes),
+    remove: (id) => invoke(IpcChannel.tasksRemove, id)
   },
   changeSets: {
     list: (workspaceId) => invoke(IpcChannel.changeSetsList, workspaceId),

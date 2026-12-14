@@ -105,6 +105,7 @@ export function App() {
       {workspace && !showSettings && (
         <RightPanel
           workspace={workspace}
+          conversationId={conversation?.id ?? null}
           tab={panelTab}
           onTab={setPanelTab}
           openChangeSetId={openChangeSetId}

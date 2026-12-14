@@ -1,8 +1,17 @@
 import { z } from 'zod';
-import type { ToolAccess } from '../../shared/domain';
+import type { Task, ToolAccess } from '../../shared/domain';
 import type { ToolSpec } from '../providers';
+import { UserError } from '../services/errors';
+import type { AgentTaskAccess } from '../services/taskService';
 import type { FileView } from '../workspace/fileView';
 import { PathError } from '../workspace/sandbox';
+
+/** What a tool works on. */
+export interface ToolContext {
+  view: FileView;
+  /** The workspace task board; absent where tasks aren't available. */
+  tasks?: AgentTaskAccess;
+}
 
 /** A tool's answer to the model. `summary` is a one-liner for the UI. */
 export interface ToolOutcome {
@@ -15,10 +24,11 @@ interface ToolDef<S extends z.ZodType> {
   name: string;
   description: string;
   schema: S;
-  writes: boolean;
+  /** files-read and tasks come with read access; files-write needs write access. */
+  group: 'files-read' | 'files-write' | 'tasks';
   /** What the call is about, for the UI ("src/app.ts", "\"TODO\" in src"). */
   target(input: z.infer<S>): string;
-  run(view: FileView, input: z.infer<S>): ToolOutcome;
+  run(ctx: ToolContext, input: z.infer<S>): ToolOutcome;
 }
 
 const define = <S extends z.ZodType>(def: ToolDef<S>) => def;
@@ -41,9 +51,9 @@ const listFiles = define({
     path: path.default('.').describe('Folder to list; "." for the project root.'),
     recursive: z.boolean().default(false).describe('Also list everything below, up to 500 entries.')
   }),
-  writes: false,
+  group: 'files-read',
   target: (i) => `${i.path}${i.recursive ? ' (recursive)' : ''}`,
-  run(view, input) {
+  run({ view }, input) {
     const { entries, truncated } = view.list(input.path, input.recursive, MAX_LIST);
     if (entries.length === 0) return ok('(empty folder)', 'empty');
     const note = truncated ? `\n(only the first ${MAX_LIST} entries are shown; list a subfolder for more)` : '';
@@ -59,9 +69,9 @@ const readFile = define({
     start_line: z.number().int().min(1).default(1).describe('First line to return (1-based).'),
     line_count: z.number().int().min(1).max(MAX_READ_LINES).default(MAX_READ_LINES)
   }),
-  writes: false,
+  group: 'files-read',
   target: (i) => (i.start_line > 1 ? `${i.path}:${i.start_line}` : i.path),
-  run(view, input) {
+  run({ view }, input) {
     const content = view.read(input.path);
     if (content === null) throw new PathError(`"${input.path}" does not exist.`);
     const lines = content.split('\n');
@@ -89,9 +99,9 @@ const searchFiles = define({
     path: path.default('.').describe('Folder or file to search in.'),
     regex: z.boolean().default(false).describe('Treat query as a JavaScript regular expression.')
   }),
-  writes: false,
+  group: 'files-read',
   target: (i) => `"${i.query}"${i.path && i.path !== '.' ? ` in ${i.path}` : ''}`,
-  run(view, input) {
+  run({ view }, input) {
     let test: (line: string) => boolean;
     if (input.regex) {
       let re: RegExp;
@@ -130,9 +140,9 @@ const writeFile = define({
   description:
     'Create a file or replace its whole content. Folders are created as needed. For small changes to an existing file, prefer edit_file.',
   schema: z.object({ path, content: z.string() }),
-  writes: true,
+  group: 'files-write',
   target: (i) => i.path,
-  run(view, input) {
+  run({ view }, input) {
     const { created } = view.write(input.path, input.content);
     const lines = input.content.split('\n').length;
     return ok(`${created ? 'Created' : 'Replaced'} ${input.path} (${lines} lines).`, `${created ? 'created' : 'replaced'}, ${lines} lines`);
@@ -149,9 +159,9 @@ const editFile = define({
     new_text: z.string(),
     replace_all: z.boolean().default(false)
   }),
-  writes: true,
+  group: 'files-write',
   target: (i) => i.path,
-  run(view, input) {
+  run({ view }, input) {
     const content = view.read(input.path);
     if (content === null) throw new PathError(`"${input.path}" does not exist; use write_file to create it.`);
     let oldText = input.old_text;
@@ -175,20 +185,80 @@ const deleteFile = define({
   name: 'delete_file',
   description: 'Delete a file (not a folder).',
   schema: z.object({ path }),
-  writes: true,
+  group: 'files-write',
   target: (i) => i.path,
-  run(view, input) {
+  run({ view }, input) {
     view.delete(input.path);
     return ok(`Deleted ${input.path}.`, 'deleted');
   }
 });
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const ALL: ToolDef<any>[] = [listFiles, readFile, searchFiles, writeFile, editFile, deleteFile];
+const STATUS_LABEL: Record<Task['status'], string> = { todo: 'to do', doing: 'in progress', done: 'done' };
 
+export function describeTask(task: Task): string {
+  const who = !task.assignee ? 'unassigned' : task.assignee.kind === 'user' ? 'the user' : `@${task.assignee.name}`;
+  const notes = task.notes ? `\n    ${task.notes.replace(/\n/g, '\n    ')}` : '';
+  return `#${task.number} [${STATUS_LABEL[task.status]}] ${task.title} (${who})${notes}`;
+}
+
+function needTasks(ctx: ToolContext): AgentTaskAccess {
+  if (!ctx.tasks) throw new UserError('The task board is not available here.');
+  return ctx.tasks;
+}
+
+const status = z.enum(['todo', 'doing', 'done']);
+const assignee = z.string().max(100).describe('"@agent-name", "user" for the person you work with, or "" for nobody.');
+
+const listTasks = define({
+  name: 'list_tasks',
+  description: "List the workspace's tasks: open ones (to do and in progress) by default.",
+  schema: z.object({ status: z.enum(['open', 'all', 'todo', 'doing', 'done']).default('open') }),
+  group: 'tasks',
+  target: (i) => i.status,
+  run(ctx, input) {
+    const tasks = needTasks(ctx).list(input.status);
+    if (tasks.length === 0) return ok('No tasks.', 'no tasks');
+    return ok(tasks.map(describeTask).join('\n'), `${tasks.length} tasks`);
+  }
+});
+
+const createTask = define({
+  name: 'create_task',
+  description: 'Add a task to the shared task board, to plan work or hand it to someone. Keep titles short; put details in notes.',
+  schema: z.object({ title: z.string().min(1).max(200), notes: z.string().max(5000).optional(), assignee: assignee.optional() }),
+  group: 'tasks',
+  target: (i) => i.title,
+  run(ctx, input) {
+    const task = needTasks(ctx).create(input);
+    return ok(`Created task #${task.number}.`, `#${task.number}`);
+  }
+});
+
+const updateTask = define({
+  name: 'update_task',
+  description: 'Change a task: its status (todo, doing, done), title, notes or assignee. Mark tasks you work on as doing, and done when finished.',
+  schema: z.object({
+    task: z.number().int().min(1).describe('The task number, e.g. 3 for #3.'),
+    status: status.optional(),
+    title: z.string().min(1).max(200).optional(),
+    notes: z.string().max(5000).optional(),
+    assignee: assignee.optional()
+  }),
+  group: 'tasks',
+  target: (i) => `#${i.task}${i.status ? ` → ${i.status}` : ''}`,
+  run(ctx, { task, ...changes }) {
+    const updated = needTasks(ctx).update(task, changes);
+    return ok(`Updated: ${describeTask(updated)}`, STATUS_LABEL[updated.status]);
+  }
+});
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const ALL: ToolDef<any>[] = [listFiles, readFile, searchFiles, writeFile, editFile, deleteFile, listTasks, createTask, updateTask];
+
+/** Tools by access level: none gets no tools (plain chat), read can't change files. */
 export function toolsFor(access: ToolAccess): ToolDef<z.ZodType>[] {
   if (access === 'none') return [];
-  return ALL.filter((t) => access === 'write' || !t.writes);
+  return ALL.filter((t) => access === 'write' || t.group !== 'files-write');
 }
 
 export function toolSpecs(tools: ToolDef<z.ZodType>[]): ToolSpec[] {
@@ -206,7 +276,7 @@ export interface PreparedCall {
 }
 
 /** Validates a call's input. Problems become error results the model can correct. */
-export function prepareCall(tools: ToolDef<z.ZodType>[], view: FileView, name: string, input: unknown): PreparedCall {
+export function prepareCall(tools: ToolDef<z.ZodType>[], ctx: ToolContext, name: string, input: unknown): PreparedCall {
   const tool = tools.find((t) => t.name === name);
   if (!tool) {
     return {
@@ -231,9 +301,9 @@ export function prepareCall(tools: ToolDef<z.ZodType>[], view: FileView, name: s
     target,
     run() {
       try {
-        return tool.run(view, parsed.data);
+        return tool.run(ctx, parsed.data);
       } catch (error) {
-        if (error instanceof PathError) return { ok: false, content: error.message, summary: error.message };
+        if (error instanceof PathError || error instanceof UserError) return { ok: false, content: error.message, summary: error.message };
         const message = error instanceof Error ? error.message : String(error);
         return { ok: false, content: `The tool failed: ${message}`, summary: message };
       }

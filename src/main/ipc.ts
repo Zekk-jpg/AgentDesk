@@ -8,6 +8,7 @@ import type { AppServices } from './services/appServices';
 import type { ChangeSetService } from './services/changeSetService';
 import { UserError } from './services/errors';
 import type { ProviderService } from './services/providerService';
+import type { TaskService } from './services/taskService';
 
 export interface IpcDeps {
   dataDir: string;
@@ -16,6 +17,7 @@ export interface IpcDeps {
   agents: AgentService;
   runner: AgentRunner;
   changeSets: ChangeSetService;
+  tasks: TaskService;
   /** Whether a frame URL belongs to our own renderer (not a remote or injected page). */
   isTrustedUrl(url: string): boolean;
 }
@@ -37,6 +39,17 @@ const agentFields = z
   })
   .strict();
 const forceOption = z.object({ force: z.boolean().optional() }).strict().optional();
+const taskFields = z
+  .object({
+    title: z.string().max(1000),
+    notes: z.string().max(10_000).optional(),
+    status: z.enum(['todo', 'doing', 'done']).optional(),
+    assignee: z
+      .union([z.object({ kind: z.literal('user') }).strict(), z.object({ kind: z.literal('agent'), agentId: id }).strict()])
+      .nullable()
+      .optional()
+  })
+  .strict();
 
 /**
  * Registers a handler whose arguments are validated by `schema` (a tuple) before `fn` runs.
@@ -68,7 +81,7 @@ function makeHandle(deps: IpcDeps) {
 
 export function registerIpc(deps: IpcDeps): void {
   const handle = makeHandle(deps);
-  const { services, providers, agents, runner, changeSets } = deps;
+  const { services, providers, agents, runner, changeSets, tasks } = deps;
 
   handle(IpcChannel.appInfo, z.tuple([]), (): AppInfo => ({
     name: app.getName(),
@@ -170,6 +183,15 @@ export function registerIpc(deps: IpcDeps): void {
     runner.cancel(runId);
   });
   handle(IpcChannel.runsSteps, z.tuple([id]), ([runId]) => runner.steps(runId));
+  handle(IpcChannel.runsCancelConversation, z.tuple([id]), ([conversationId]) => {
+    runner.cancelConversation(conversationId);
+  });
+
+  // ---- tasks ----
+  handle(IpcChannel.tasksList, z.tuple([id]), ([workspaceId]) => tasks.list(workspaceId));
+  handle(IpcChannel.tasksCreate, z.tuple([id, taskFields]), ([workspaceId, input]) => tasks.create(workspaceId, input));
+  handle(IpcChannel.tasksUpdate, z.tuple([id, taskFields.partial()]), ([taskId, changes]) => tasks.update(taskId, changes));
+  handle(IpcChannel.tasksRemove, z.tuple([id]), ([taskId]) => tasks.remove(taskId));
 
   // ---- change sets ----
   handle(IpcChannel.changeSetsList, z.tuple([id]), ([workspaceId]) => changeSets.list(workspaceId));

@@ -1009,3 +1009,120 @@ code {
 .diff-more {
   margin: 6px 8px;
 }
+
+/* ---- system notes in a conversation ---- */
+
+.msg-system {
+  align-self: center;
+  max-width: 640px;
+  margin: 0;
+  padding: 4px 12px;
+  border-radius: 999px;
+  text-align: center;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--muted) 12%, transparent);
+}
+
+/* ---- task board ---- */
+
+.count-quiet {
+  background: color-mix(in srgb, var(--muted) 30%, transparent);
+  color: var(--text);
+}
+
+.tasks {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.task-add {
+  display: flex;
+  gap: 6px;
+}
+
+.task-add input {
+  flex: 1;
+}
+
+.task-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.task-group h3 {
+  margin: 0;
+}
+
+.link-btn {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+}
+
+.task {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.task-done .task-title {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+
+.task-head {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.task-head input {
+  margin-top: 4px;
+}
+
+.task-title {
+  overflow-wrap: anywhere;
+}
+
+.task-notes {
+  margin: 2px 0 0 24px;
+  white-space: pre-wrap;
+}
+
+.task-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 0 24px;
+}
+
+.task-meta select {
+  font-size: 12px;
+  padding: 2px 4px;
+}
+
+.task-actions {
+  margin-left: auto;
+  display: flex;
+}
+
+.icon-btn.small {
+  font-size: 14px;
+  padding: 2px 5px;
+}
+
+.task-by {
+  margin: 4px 0 0 24px;
+}
+
+.task-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}

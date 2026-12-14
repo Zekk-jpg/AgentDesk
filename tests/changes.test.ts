@@ -41,7 +41,7 @@ const exists = (rel: string) => fs.existsSync(path.join(root, rel));
 
 /** Runs a tool against a view, as the agent loop does. */
 function call(view: FileView, name: string, input: unknown) {
-  return prepareCall(toolsFor('write'), view, name, input).run();
+  return prepareCall(toolsFor('write'), { view }, name, input).run();
 }
 
 describe('sandbox', () => {
@@ -74,9 +74,11 @@ describe('sandbox', () => {
 describe('tools', () => {
   it('offers tools by access level, with JSON schemas', () => {
     expect(toolsFor('none')).toEqual([]);
-    expect(toolsFor('read').map((t) => t.name)).toEqual(['list_files', 'read_file', 'search_files']);
+    expect(toolsFor('read').map((t) => t.name)).toEqual(['list_files', 'read_file', 'search_files', 'list_tasks', 'create_task', 'update_task']);
     const specs = toolSpecs(toolsFor('write'));
-    expect(specs.map((s) => s.name)).toEqual(['list_files', 'read_file', 'search_files', 'write_file', 'edit_file', 'delete_file']);
+    expect(specs.map((s) => s.name)).toEqual([
+      'list_files', 'read_file', 'search_files', 'write_file', 'edit_file', 'delete_file', 'list_tasks', 'create_task', 'update_task'
+    ]);
     const edit = specs.find((s) => s.name === 'edit_file')!;
     expect(edit.inputSchema).toMatchObject({ type: 'object', required: ['path', 'old_text', 'new_text'] });
     expect(edit.inputSchema).not.toHaveProperty('$schema');

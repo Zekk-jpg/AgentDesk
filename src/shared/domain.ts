@@ -136,6 +136,28 @@ export interface Conflict {
 
 export type ApplyResult = { ok: true } | { ok: false; conflicts: Conflict[] };
 
+export type TaskStatus = 'todo' | 'doing' | 'done';
+
+/** Who a task is for: the person using AgentDesk, or an agent. */
+export type TaskAssignee = { kind: 'user' } | { kind: 'agent'; agentId: string; name: string };
+
+/** A task on a workspace's board. Numbers (#1, #2, ...) are per workspace and never reused. */
+export interface Task {
+  id: string;
+  workspaceId: string;
+  number: number;
+  title: string;
+  notes: string;
+  status: TaskStatus;
+  assignee: TaskAssignee | null;
+  /** "you" or "@agent". */
+  createdBy: string;
+  /** Where it was created, if in a conversation. */
+  conversationId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 /** Pushed from the main process to the renderer. */
 export type AppEvent =
   | { type: 'workspace.changed'; workspaceId: string }
@@ -148,5 +170,6 @@ export type AppEvent =
   | { type: 'message.updated'; message: Message }
   | { type: 'run.step'; conversationId: string; step: ToolStep }
   | { type: 'change_set.changed'; workspaceId: string; changeSetId: string }
+  | { type: 'tasks.changed'; workspaceId: string }
   | { type: 'providers.changed' }
   | { type: 'agents.changed' };

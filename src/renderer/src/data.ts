@@ -20,7 +20,8 @@ export const keys = {
   members: (conversationId: string) => ['members', conversationId] as const,
   changeSets: (workspaceId: string) => ['change-sets', workspaceId] as const,
   changeSet: (id: string) => ['change-set', id] as const,
-  steps: (runId: string) => ['steps', runId] as const
+  steps: (runId: string) => ['steps', runId] as const,
+  tasks: (workspaceId: string) => ['tasks', workspaceId] as const
 };
 
 const PAGE_SIZE = 100;
@@ -53,6 +54,9 @@ export const useChangeSet = (id: string | null) =>
 /** The tool calls of one reply; kept current by run.step events. */
 export const useRunSteps = (runId: string | null) =>
   useQuery({ queryKey: keys.steps(runId ?? ''), queryFn: () => api().runs.steps(runId!), enabled: runId !== null });
+
+export const useTasks = (workspaceId: string) =>
+  useQuery({ queryKey: keys.tasks(workspaceId), queryFn: () => api().tasks.list(workspaceId) });
 
 /** Pages are newest-first: pages[0] holds the latest messages, later pages go back in time. */
 export const useMessages = (conversationId: string) =>
@@ -131,11 +135,16 @@ function applyEvent(client: QueryClient, event: AppEvent): void {
       void client.invalidateQueries({ queryKey: keys.changeSets(event.workspaceId) });
       void client.invalidateQueries({ queryKey: keys.changeSet(event.changeSetId) });
       break;
+    case 'tasks.changed':
+      void client.invalidateQueries({ queryKey: keys.tasks(event.workspaceId) });
+      break;
     case 'providers.changed':
       void client.invalidateQueries({ queryKey: keys.providers });
       break;
     case 'agents.changed':
       void client.invalidateQueries({ queryKey: keys.agents });
+      // Removing an agent unassigns its tasks.
+      void client.invalidateQueries({ queryKey: ['tasks'] });
       void client.invalidateQueries({ queryKey: ['members'] });
       break;
   }
