@@ -121,6 +121,28 @@ export interface ConversationSummary {
  * - `running`: answering (started by AgentDesk or not; see `ownedByApp`);
  * - `failed`: the start command exited or did not answer in time (see `error`).
  */
+/**
+ * Where updating stands:
+ * - `unsupported`: this copy can't update itself (see `reason`);
+ * - `downloading`: a newer version was found and is downloading;
+ * - `ready`: downloaded; installed on quit or with "Restart to update".
+ */
+export type UpdateState =
+  | { kind: 'unsupported'; reason: string }
+  | { kind: 'idle' }
+  | { kind: 'checking' }
+  | { kind: 'up-to-date'; checkedAt: string }
+  | { kind: 'downloading'; version: string; percent: number }
+  | { kind: 'ready'; version: string }
+  | { kind: 'error'; message: string };
+
+export interface UpdateStatus {
+  currentVersion: string;
+  /** Whether AgentDesk checks for updates by itself. */
+  autoCheck: boolean;
+  state: UpdateState;
+}
+
 export type LocalServerState = 'stopped' | 'starting' | 'running' | 'failed';
 
 export interface LocalServerStatus {
@@ -217,5 +239,6 @@ export type AppEvent =
   | { type: 'tasks.changed'; workspaceId: string }
   | { type: 'summary.changed'; conversationId: string }
   | { type: 'local_server.changed'; status: LocalServerStatus }
+  | { type: 'update.changed'; status: UpdateStatus }
   | { type: 'providers.changed' }
   | { type: 'agents.changed' };

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { AppInfo } from '../../shared/api';
-import { errorText } from './data';
+import type { UpdateState } from '../../shared/domain';
+import { errorText, useUpdates } from './data';
 import { AgentsSettings } from './AgentsSettings';
 import { ProvidersSettings } from './ProvidersSettings';
 
@@ -45,6 +46,69 @@ function SystemInfo() {
           <dd className="mono">{info.dataDir}</dd>
         </dl>
       )}
+      <Updates />
     </div>
+  );
+}
+
+function stateText(state: UpdateState): string {
+  switch (state.kind) {
+    case 'unsupported':
+      return state.reason;
+    case 'idle':
+      return 'Not checked yet.';
+    case 'checking':
+      return 'Checking for updates…';
+    case 'up-to-date':
+      return `You have the latest version (checked ${new Date(state.checkedAt).toLocaleString()}).`;
+    case 'downloading':
+      return `Downloading version ${state.version}… ${state.percent}%`;
+    case 'ready':
+      return `Version ${state.version} is ready. It is installed when you quit, or now with Restart to update.`;
+    case 'error':
+      return state.message;
+  }
+}
+
+function Updates() {
+  const status = useUpdates();
+  const [error, setError] = useState<string | null>(null);
+  const run = (action: () => Promise<unknown>) => {
+    setError(null);
+    action().catch((err: unknown) => setError(errorText(err)));
+  };
+  if (status.isError) return <p className="error small">{errorText(status.error)}</p>;
+  if (!status.data) return null;
+  const { state, autoCheck } = status.data;
+  const unsupported = state.kind === 'unsupported';
+  const busy = state.kind === 'checking' || state.kind === 'downloading';
+
+  return (
+    <section className="updates" aria-label="Updates">
+      <h3 className="field-label">Updates</h3>
+      <p className={`small update-state ${state.kind === 'error' ? 'error' : 'muted'}`} aria-live="polite">
+        {stateText(state)}
+      </p>
+      {!unsupported && (
+        <div className="form-actions">
+          {state.kind === 'ready' ? (
+            <button onClick={() => run(() => window.agentDesk.updates.install())}>Restart to update</button>
+          ) : (
+            <button className="secondary" disabled={busy} onClick={() => run(() => window.agentDesk.updates.check())}>
+              Check for updates
+            </button>
+          )}
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={autoCheck}
+              onChange={(e) => run(() => window.agentDesk.updates.setAutoCheck(e.target.checked))}
+            />
+            Check automatically
+          </label>
+        </div>
+      )}
+      {error && <p className="error small">{error}</p>}
+    </section>
   );
 }

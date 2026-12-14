@@ -1,25 +1,58 @@
+# Installers for Windows, macOS and Linux. See "Releases" in README.md for signing and publishing.
 appId: com.agentdesk.app
 productName: AgentDesk
+copyright: Copyright © 2026 AgentDesk contributors
 directories:
-  buildResources: build
+  buildResources: build # icon.png (1024 px) is turned into .ico / .icns here
   output: release
 files:
   - out/**
+  - resources/**
   - package.json
 asar: true
+# Names without spaces, the same on every system; the updater finds them through latest*.yml.
+artifactName: ${productName}-${version}-${os}-${arch}.${ext}
+
+# Where releases (and so updates) are published. electron-updater reads this from the
+# app-update.yml written into each build.
+publish:
+  provider: github
+  owner: Zekk-jpg
+  repo: AgentDesk
+  releaseType: draft
 
 win:
-  target: [nsis]
+  target:
+    - target: nsis
+      arch: [x64]
+  # Signing happens when CSC_LINK / CSC_KEY_PASSWORD (a .pfx certificate) are set.
 nsis:
   oneClick: false
+  perMachine: false # installs for the current user; no administrator rights needed
   allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  deleteAppDataOnUninstall: false # conversations and settings stay unless removed by hand
+  artifactName: ${productName}-${version}-setup-${arch}.${ext}
 
 mac:
-  target: [dmg, zip]
+  target:
+    - target: dmg
+      arch: [arm64, x64]
+    - target: zip # the updater on macOS uses the zip
+      arch: [arm64, x64]
   category: public.app-category.developer-tools
   hardenedRuntime: true
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  # Signing needs a Developer ID certificate (CSC_LINK / CSC_KEY_PASSWORD); notarizing
+  # happens when APPLE_API_KEY, APPLE_API_KEY_ID and APPLE_API_ISSUER are set.
 
 linux:
-  target: [AppImage, deb]
+  target:
+    - target: AppImage # updates itself
+      arch: [x64]
+    - target: deb # updated by the package manager
+      arch: [x64]
   category: Development
   maintainer: AgentDesk Maintainers
+  synopsis: Humans and AI agents working on software projects together

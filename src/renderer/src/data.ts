@@ -23,7 +23,8 @@ export const keys = {
   steps: (runId: string) => ['steps', runId] as const,
   tasks: (workspaceId: string) => ['tasks', workspaceId] as const,
   summary: (conversationId: string) => ['summary', conversationId] as const,
-  servers: ['local-servers'] as const
+  servers: ['local-servers'] as const,
+  updates: ['updates'] as const
 };
 
 const PAGE_SIZE = 100;
@@ -63,6 +64,9 @@ export const useTasks = (workspaceId: string) =>
 /** What agents get instead of a long conversation's older messages. */
 export const useSummary = (conversationId: string) =>
   useQuery({ queryKey: keys.summary(conversationId), queryFn: () => api().conversations.summary(conversationId) });
+
+/** Where updating stands; kept current by update.changed events. */
+export const useUpdates = () => useQuery({ queryKey: keys.updates, queryFn: () => api().updates.status() });
 
 /** Local model servers; kept current by local_server.changed events. */
 export const useLocalServers = () => useQuery({ queryKey: keys.servers, queryFn: () => api().providers.servers() });
@@ -164,6 +168,9 @@ function applyEvent(client: QueryClient, event: AppEvent): void {
       break;
     case 'summary.changed':
       void client.invalidateQueries({ queryKey: keys.summary(event.conversationId) });
+      break;
+    case 'update.changed':
+      client.setQueryData(keys.updates, event.status);
       break;
     case 'local_server.changed':
       client.setQueryData<LocalServerStatus[]>(keys.servers, (list) =>

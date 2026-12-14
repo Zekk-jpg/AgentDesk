@@ -9,6 +9,12 @@ const api: AgentDeskApi = {
   app: {
     info: () => invoke(IpcChannel.appInfo)
   },
+  updates: {
+    status: () => invoke(IpcChannel.updatesStatus),
+    check: () => invoke(IpcChannel.updatesCheck),
+    setAutoCheck: (on) => invoke(IpcChannel.updatesSetAutoCheck, on),
+    install: () => invoke(IpcChannel.updatesInstall)
+  },
   workspaces: {
     list: () => invoke(IpcChannel.workspacesList),
     addFromFolder: () => invoke(IpcChannel.workspacesAddFromFolder),

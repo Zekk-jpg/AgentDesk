@@ -1261,3 +1261,42 @@ code {
 .link-btn.small {
   font-size: 12px;
 }
+
+/* ---- updates ---- */
+
+.updates {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.updates h3 {
+  margin: 0 0 4px;
+}
+
+.update-state {
+  margin: 0 0 8px;
+}
+
+.updates .form-actions {
+  align-items: center;
+}
+
+label.check {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.update-ready {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}

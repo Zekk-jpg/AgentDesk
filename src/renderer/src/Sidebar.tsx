@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { Workspace } from '../../shared/domain';
 import type { Selection } from './App';
-import { cacheConversation, errorText, useConversations } from './data';
+import { cacheConversation, errorText, useConversations, useUpdates } from './data';
 
 interface SidebarProps {
   workspaces: Workspace[];
@@ -40,6 +40,7 @@ export function Sidebar(props: SidebarProps) {
           />
         ))}
       </div>
+      <UpdateReady />
       <button className={settingsOpen ? 'nav-item active' : 'nav-item'} onClick={onOpenSettings}>
         Settings
       </button>
@@ -126,5 +127,25 @@ function NewConversationForm({ workspaceId, onDone }: { workspaceId: string; onD
       />
       {error && <p className="error small">{error}</p>}
     </form>
+  );
+}
+
+/** Offers to restart once a new version has downloaded. */
+function UpdateReady() {
+  const state = useUpdates().data?.state;
+  const [error, setError] = useState<string | null>(null);
+  if (state?.kind !== 'ready') return null;
+  return (
+    <div className="update-ready" role="status">
+      <span className="small">AgentDesk {state.version} is ready.</span>
+      <button
+        className="small-btn"
+        onClick={() => window.agentDesk.updates.install().catch((err: unknown) => setError(errorText(err)))}
+        title="Replies in progress are stopped; the update is installed and AgentDesk starts again"
+      >
+        Restart to update
+      </button>
+      {error && <p className="error small">{error}</p>}
+    </div>
   );
 }

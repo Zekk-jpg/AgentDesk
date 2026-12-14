@@ -21,6 +21,7 @@ import type {
   ProviderKind,
   Task,
   TaskStatus,
+  UpdateStatus,
   ToolAccess,
   ToolStep,
   Workspace
@@ -79,6 +80,15 @@ export interface TaskInput {
 export interface AgentDeskApi {
   app: {
     info(): Promise<AppInfo>;
+  };
+  /** New versions of AgentDesk. */
+  updates: {
+    status(): Promise<UpdateStatus>;
+    /** Looks for a new version now; one that is found downloads in the background. */
+    check(): Promise<UpdateStatus>;
+    setAutoCheck(on: boolean): Promise<UpdateStatus>;
+    /** Quits, installs the downloaded update and starts the new version. */
+    install(): Promise<void>;
   };
   workspaces: {
     list(): Promise<Workspace[]>;
@@ -169,6 +179,10 @@ export interface AgentDeskApi {
 
 export const IpcChannel = {
   appInfo: 'app:info',
+  updatesStatus: 'updates:status',
+  updatesCheck: 'updates:check',
+  updatesSetAutoCheck: 'updates:set-auto-check',
+  updatesInstall: 'updates:install',
   workspacesList: 'workspaces:list',
   workspacesAddFromFolder: 'workspaces:add-from-folder',
   workspacesUpdate: 'workspaces:update',

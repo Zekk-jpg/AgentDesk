@@ -84,7 +84,7 @@ Libraries: `react-markdown` + `shiki`, TanStack Query. Diffs use a small built-i
 
 ## Phases
 
-Each phase ends with something that runs, with tests. Done: phases 1 to 5.
+Each phase ends with something that runs, with tests. Done: phases 1 to 6.
 
 1. **Foundation and CI:** workspaces (pick a folder), conversations, human-only messages,
    three-column layout, main→renderer events; GitHub Actions running typecheck, tests and a
@@ -143,3 +143,15 @@ Each phase ends with something that runs, with tests. Done: phases 1 to 5.
      context are sent to the model; older ones are mentioned by name. If a request with images
      fails, the error suggests a vision model.
 6. **Distribution:** icons, code signing, auto-update, installers for all three systems.
+   - electron-builder makes an NSIS installer (Windows, per user), `.dmg` + `.zip` (macOS,
+     Apple silicon and Intel) and AppImage + `.deb` (Linux). The icon is an SVG rendered to
+     PNG by a script that uses Electron itself.
+   - Releases: pushing a `v*` tag builds all three on GitHub Actions and uploads them to a
+     draft GitHub release; publishing the draft releases it. CI runs typecheck, tests and a
+     build on all three systems for every push.
+   - Updates (electron-updater, from GitHub releases): checked 10 s after start and every
+     6 hours (can be turned off), downloaded in the background, installed on quit or with
+     "Restart to update". Not offered for development runs or `.deb` installs, which say so.
+   - Signing is configured but needs certificates: it switches on when the certificate
+     secrets are set, and notarizing when the Apple API key is. Without them builds are
+     unsigned.

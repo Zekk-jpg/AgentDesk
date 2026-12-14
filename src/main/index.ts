@@ -14,6 +14,7 @@ import { ChangeSetService } from './services/changeSetService';
 import { LocalServerManager } from './services/localServers';
 import { ProviderService } from './services/providerService';
 import { TaskService } from './services/taskService';
+import { UpdateService, type Updater } from './services/updateService';
 import type { EventSink } from './services/events';
 
 const isDev = !app.isPackaged;
@@ -52,6 +53,8 @@ function createMainWindow(): BrowserWindow {
     show: false,
     title: 'AgentDesk',
     autoHideMenuBar: true,
+    // macOS takes the icon from the app bundle; elsewhere the window needs it (also in development).
+    ...(process.platform !== 'darwin' && { icon: path.join(app.getAppPath(), 'resources', 'icon.png') }),
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -89,6 +92,28 @@ function createMainWindow(): BrowserWindow {
 let db: Db | undefined;
 let runner: AgentRunner | undefined;
 let localServers: LocalServerManager | undefined;
+let updates: UpdateService | undefined;
+
+/** Why this copy can't update itself, or null if it can. */
+function updateUnsupportedReason(): string | null {
+  if (process.env.AGENTDESK_UPDATE_URL) return null; // a test feed works for any build
+  if (!app.isPackaged) return 'Updates work only in installed copies of AgentDesk.';
+  if (process.platform === 'linux' && !process.env.APPIMAGE) return 'This copy is updated by your package manager.';
+  return null;
+}
+
+/** electron-updater, or null where updating isn't possible (it is only loaded when needed). */
+function createUpdater(): Updater | null {
+  if (updateUnsupportedReason()) return null;
+  const { autoUpdater } = require('electron-updater') as typeof import('electron-updater');
+  autoUpdater.logger = null;
+  // For testing an update from a local folder served over HTTP.
+  if (process.env.AGENTDESK_UPDATE_URL) {
+    autoUpdater.setFeedURL({ provider: 'generic', url: process.env.AGENTDESK_UPDATE_URL });
+    autoUpdater.forceDevUpdateConfig = !app.isPackaged;
+  }
+  return autoUpdater;
+}
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -100,6 +125,9 @@ if (!app.requestSingleInstanceLock()) {
       win.focus();
     }
   });
+
+  // Windows groups taskbar buttons and notifications by this id; it matches the installer's.
+  if (process.platform === 'win32') app.setAppUserModelId('com.agentdesk.app');
 
   void app.whenReady().then(() => {
     const dataDir = app.getPath('userData');
@@ -117,7 +145,12 @@ if (!app.requestSingleInstanceLock()) {
       afterUserMessage: (message) => agentRunner.handleUserMessage(message),
       beforeConversationsRemoved: (ids) => agentRunner.cancelConversations(ids)
     });
-    registerIpc({ dataDir, services, providers, agents, runner: agentRunner, changeSets, tasks, isTrustedUrl });
+    updates = new UpdateService(db, broadcast, createUpdater(), {
+      currentVersion: app.getVersion(),
+      unsupportedReason: updateUnsupportedReason()
+    });
+    updates.start();
+    registerIpc({ dataDir, services, providers, agents, runner: agentRunner, changeSets, tasks, updates, isTrustedUrl });
     providers.importLegacyKeys().catch((error: unknown) => console.error('[providers] importing saved keys failed:', error));
 
     createMainWindow();
@@ -134,6 +167,7 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on('will-quit', () => {
     // Replies still streaming are marked interrupted at the next start.
+    updates?.stop();
     runner?.shutdown();
     // Model servers AgentDesk started go with it; ones the user started keep running.
     localServers?.stopAll();

@@ -5,6 +5,7 @@
   "private": true,
   "description": "Cross-platform desktop app where humans and AI agents work on software projects together.",
   "license": "MIT",
+  "author": "AgentDesk contributors",
   "main": "./out/main/index.js",
   "engines": {
     "node": ">=24"
@@ -15,9 +16,11 @@
     "build": "npm run typecheck && electron-vite build",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "vitest run",
-    "dist:win": "npm run build && electron-builder --win",
-    "dist:mac": "npm run build && electron-builder --mac",
-    "dist:linux": "npm run build && electron-builder --linux"
+    "icons": "electron scripts/render-icon.cjs",
+    "dist:win": "npm run build && electron-builder --win --publish never",
+    "dist:mac": "npm run build && electron-builder --mac --publish never",
+    "dist:linux": "npm run build && electron-builder --linux --publish never",
+    "dist:dir": "npm run build && electron-builder --dir --publish never"
   },
   "devDependencies": {
     "@tanstack/react-query": "^5.108.7",
@@ -36,6 +39,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.20.0",
+    "electron-updater": "^6.8.11",
     "openai": "^7.74.0",
     "zod": "^4.6.7"
   }

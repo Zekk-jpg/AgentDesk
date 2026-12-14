@@ -9,6 +9,7 @@ import type { ChangeSetService } from './services/changeSetService';
 import { UserError } from './services/errors';
 import type { ProviderService } from './services/providerService';
 import type { TaskService } from './services/taskService';
+import type { UpdateService } from './services/updateService';
 
 export interface IpcDeps {
   dataDir: string;
@@ -18,6 +19,7 @@ export interface IpcDeps {
   runner: AgentRunner;
   changeSets: ChangeSetService;
   tasks: TaskService;
+  updates: UpdateService;
   /** Whether a frame URL belongs to our own renderer (not a remote or injected page). */
   isTrustedUrl(url: string): boolean;
 }
@@ -96,6 +98,12 @@ export function registerIpc(deps: IpcDeps): void {
     },
     dataDir: deps.dataDir
   }));
+
+  // ---- updates ----
+  handle(IpcChannel.updatesStatus, z.tuple([]), () => deps.updates.status());
+  handle(IpcChannel.updatesCheck, z.tuple([]), () => deps.updates.check());
+  handle(IpcChannel.updatesSetAutoCheck, z.tuple([z.boolean()]), ([on]) => deps.updates.setAutoCheck(on));
+  handle(IpcChannel.updatesInstall, z.tuple([]), () => deps.updates.install());
 
   // ---- workspaces ----
   handle(IpcChannel.workspacesList, z.tuple([]), () => services.workspaces.list());

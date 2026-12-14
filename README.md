@@ -25,13 +25,47 @@ The first run downloads the Electron binary automatically.
 | `npm run typecheck` | Typecheck main/preload and renderer |
 | `npm test` | Run unit tests (Vitest) |
 | `npm run dist:win` / `dist:mac` / `dist:linux` | Build installers into `release/` |
+| `npm run dist:dir` | Build an unpacked app into `release/` (quick check of packaging) |
+| `npm run icons` | Render `build/icon.svg` to the PNG icons |
 
-Installers must be built on their own OS (a `.dmg` needs macOS). To be trusted by Windows
-Smart App Control and macOS Gatekeeper, release builds must be code-signed (and notarized
-on macOS).
+Installers must be built on their own OS (a `.dmg` needs macOS); the release workflow does
+that on GitHub's runners.
 
 Set `AGENTDESK_DATA_DIR=/some/folder` to run with a throwaway data folder instead of your
 real one.
+
+## Releases
+
+1. Raise `version` in `package.json`, commit, then tag and push: `git tag v0.2.0 && git push
+   origin main v0.2.0`.
+2. `.github/workflows/release.yml` builds the installers on Windows, macOS and Linux and
+   uploads them, with the update files (`latest*.yml`, `.blockmap`), to a **draft** release.
+3. Check the draft on GitHub and publish it. Installed copies find it within a few hours (or
+   at once with Settings → Updates → Check for updates), download it in the background and
+   install it on quit or with **Restart to update**.
+
+| System | Installer | Updates itself |
+|---|---|---|
+| Windows | `AgentDesk-<version>-setup-x64.exe` (per user, no admin rights) | yes |
+| macOS | `.dmg` for Apple silicon and Intel (`.zip` is for the updater) | yes, if signed |
+| Linux | `.AppImage` | yes |
+| Linux | `.deb` | no: the package manager does it |
+
+**Signing.** Unsigned builds work, but Windows SmartScreen warns before running them, and
+macOS blocks them and can't update them. Signing switches on when these repository secrets
+exist:
+
+- Windows: `WIN_CSC_LINK` (a `.pfx` certificate, base64) and `WIN_CSC_KEY_PASSWORD`.
+- macOS: `MAC_CSC_LINK` (a Developer ID Application `.p12`, base64) and
+  `MAC_CSC_KEY_PASSWORD`; for notarizing also `APPLE_API_KEY_P8` (the `.p8` file's text),
+  `APPLE_API_KEY_ID` and `APPLE_API_ISSUER` (an App Store Connect API key).
+
+Releases go to the GitHub repository named under `publish` in `electron-builder.yml`;
+change it there if the repository is elsewhere. Updates need that repository (or at least
+its releases) to be public.
+
+To test updating locally: build a higher version into a folder, serve the folder over HTTP,
+and start an installed or unpacked build with `AGENTDESK_UPDATE_URL=http://127.0.0.1:<port>/`.
 
 ## Project structure
 
@@ -53,12 +87,16 @@ src/
                        providers, agents, the agent runner (routing, tool loop, streaming,
                        cancel, agent-to-agent hand-over), change sets (apply / reject /
                        revert, conflicts), the task board, conversation context and
-                       summaries, image checks and local model servers
+                       summaries, image checks, local model servers and updates
     secrets/           OS-encrypted secret store (Electron safeStorage)
   preload/index.ts     sandboxed bridge: exposes window.agentDesk
   renderer/            React UI (no Node access); data via TanStack Query + events
 tests/                 Vitest unit tests (run in plain Node, no Electron)
 docs/design.md         architecture, decisions and the phase plan
+build/                 icon source and installer resources (electron-builder)
+resources/icon.png     window icon
+scripts/               build helpers (icon rendering)
+.github/workflows/     CI (typecheck, build, tests on three systems) and releases
 ```
 
 CI (`.github/workflows/ci.yml`) typechecks, builds and tests on Windows, macOS and Linux for
