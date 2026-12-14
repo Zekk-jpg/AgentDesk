@@ -1,77 +1,115 @@
-import { useEffect, useState } from 'react';
-import type { AppInfo } from '../../shared/api';
-import { ProviderKeys } from './ProviderKeys';
+import { useCallback, useEffect, useState } from 'react';
+import type { AppEvent } from '../../shared/domain';
+import { ChatView } from './ChatView';
+import { useQueryClient } from '@tanstack/react-query';
+import { cacheWorkspace, errorText, useAppEvents, useConversations, useWorkspaces } from './data';
+import { RightPanel } from './RightPanel';
+import { SettingsView } from './SettingsView';
+import { Sidebar } from './Sidebar';
 
-type View = 'home' | 'settings';
+export interface Selection {
+  workspaceId: string | null;
+  conversationId: string | null;
+}
 
-const PLATFORM_NAMES: Record<string, string> = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' };
+const STORAGE_KEY = 'agentdesk.selection';
+
+function loadSelection(): Selection {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as Partial<Selection>;
+    return { workspaceId: saved.workspaceId ?? null, conversationId: saved.conversationId ?? null };
+  } catch {
+    return { workspaceId: null, conversationId: null };
+  }
+}
 
 export function App() {
-  const [view, setView] = useState<View>('home');
+  const [selection, setSelection] = useState<Selection>(loadSelection);
+  const [showSettings, setShowSettings] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
+  const client = useQueryClient();
+
+  const workspaces = useWorkspaces();
+  const conversations = useConversations(selection.workspaceId);
+
+  useEffect(() => localStorage.setItem(STORAGE_KEY, JSON.stringify(selection)), [selection]);
+
+  // Drop a selection that no longer exists (deleted, or stale from a previous run).
+  useEffect(() => {
+    if (!workspaces.data || selection.workspaceId === null) return;
+    if (!workspaces.data.some((w) => w.id === selection.workspaceId)) {
+      setSelection({ workspaceId: null, conversationId: null });
+    }
+  }, [workspaces.data, selection.workspaceId]);
+
+  // Inside a workspace, fall back to its first conversation.
+  useEffect(() => {
+    const list = conversations.data;
+    if (!list || selection.workspaceId === null) return;
+    if (!list.some((c) => c.id === selection.conversationId)) {
+      setSelection((s) => ({ ...s, conversationId: list[0]?.id ?? null }));
+    }
+  }, [conversations.data, selection.workspaceId, selection.conversationId]);
+
+  const onEvent = useCallback((event: AppEvent) => {
+    if (event.type === 'workspace.removed') {
+      setSelection((s) => (s.workspaceId === event.workspaceId ? { workspaceId: null, conversationId: null } : s));
+    }
+  }, []);
+  useAppEvents(onEvent);
+
+  const select = (next: Selection) => {
+    setSelection(next);
+    setShowSettings(false);
+  };
+
+  const addWorkspace = async () => {
+    setAddError(null);
+    try {
+      const ws = await window.agentDesk.workspaces.addFromFolder();
+      if (!ws) return;
+      cacheWorkspace(client, ws);
+      select({ workspaceId: ws.id, conversationId: null });
+    } catch (err) {
+      setAddError(errorText(err));
+    }
+  };
+
+  const workspace = workspaces.data?.find((w) => w.id === selection.workspaceId) ?? null;
+  const conversation = conversations.data?.find((c) => c.id === selection.conversationId) ?? null;
+
+  let main;
+  if (showSettings) main = <SettingsView />;
+  else if (workspace && conversation) main = <ChatView key={conversation.id} workspace={workspace} conversation={conversation} />;
+  else main = <EmptyState hasWorkspaces={(workspaces.data?.length ?? 0) > 0} onAddWorkspace={addWorkspace} />;
 
   return (
-    <div className="shell">
-      <nav className="sidebar" aria-label="Main">
-        <div className="brand">AgentDesk</div>
-        <button className={view === 'home' ? 'nav-item active' : 'nav-item'} onClick={() => setView('home')}>
-          Home
-        </button>
-        <button
-          className={view === 'settings' ? 'nav-item active' : 'nav-item'}
-          onClick={() => setView('settings')}
-        >
-          Settings
-        </button>
-      </nav>
-      <main className="content">{view === 'home' ? <Home /> : <Settings />}</main>
+    <div className={workspace && !showSettings ? 'shell with-panel' : 'shell'}>
+      <Sidebar
+        workspaces={workspaces.data ?? []}
+        selection={selection}
+        onSelect={select}
+        onAddWorkspace={() => void addWorkspace()}
+        addError={addError}
+        settingsOpen={showSettings}
+        onOpenSettings={() => setShowSettings(true)}
+      />
+      <main className="main">{main}</main>
+      {workspace && !showSettings && <RightPanel workspace={workspace} />}
     </div>
   );
 }
 
-function Home() {
-  const [info, setInfo] = useState<AppInfo | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    window.agentDesk.app.info().then(setInfo, (err: unknown) => setError(String(err)));
-  }, []);
-
+function EmptyState({ hasWorkspaces, onAddWorkspace }: { hasWorkspaces: boolean; onAddWorkspace(): void }) {
   return (
-    <section>
+    <div className="empty">
       <h1>Welcome to AgentDesk</h1>
       <p className="muted">
-        A desktop workspace where you and a team of AI agents build software projects together.
+        {hasWorkspaces
+          ? 'Choose a conversation on the left, or add another project folder.'
+          : 'Add a project folder as a workspace to get started. Your files stay where they are.'}
       </p>
-      <div className="card">
-        <h2>System</h2>
-        {error && <p className="error">{error}</p>}
-        {!info && !error && <p className="muted">Loading…</p>}
-        {info && (
-          <dl className="facts">
-            <dt>Version</dt>
-            <dd>{info.version}</dd>
-            <dt>Platform</dt>
-            <dd>
-              {PLATFORM_NAMES[info.platform] ?? info.platform} ({info.arch})
-            </dd>
-            <dt>Electron</dt>
-            <dd>{info.versions.electron}</dd>
-            <dt>Node</dt>
-            <dd>{info.versions.node}</dd>
-            <dt>Data folder</dt>
-            <dd className="mono">{info.dataDir}</dd>
-          </dl>
-        )}
-      </div>
-    </section>
-  );
-}
-
-function Settings() {
-  return (
-    <section>
-      <h1>Settings</h1>
-      <ProviderKeys />
-    </section>
+      <button onClick={() => void onAddWorkspace()}>Add workspace…</button>
+    </div>
   );
 }

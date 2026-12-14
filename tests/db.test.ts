@@ -1,17 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import { migrate, type Migration } from '../src/main/db/migrations';
+import { migrate, migrations, type Migration } from '../src/main/db/migrations';
 import { openSqlite, runNamed, transaction } from '../src/main/db/sqlite';
 
 describe('migrations', () => {
   it('applies each migration once', () => {
     const db = openSqlite(':memory:');
-    expect(migrate(db)).toEqual([1]);
+    expect(migrate(db)).toEqual(migrations.map((m) => m.id));
     expect(migrate(db)).toEqual([]);
     const tables = db
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
       .all()
       .map((row) => row.name);
-    expect(tables).toEqual(['app_settings', 'schema_migrations']);
+    expect(tables).toEqual(['app_settings', 'conversations', 'messages', 'schema_migrations', 'workspaces']);
+  });
+
+  it('has unique, increasing migration ids', () => {
+    const ids = migrations.map((m) => m.id);
+    expect(ids).toEqual([...ids].sort((a, b) => a - b));
+    expect(new Set(ids).size).toBe(ids.length);
   });
 
   it('leaves no trace of a failing migration', () => {

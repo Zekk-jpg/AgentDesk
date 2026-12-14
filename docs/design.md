@@ -1,0 +1,99 @@
+# AgentDesk design
+
+AgentDesk merges two earlier prototypes: **OrgManager** (Python/Tkinter: agents edit files
+directly, with snapshots for undo, file locks, local vLLM servers) and **AIChatApp**
+(Electron: agents propose diffs that a human approves). This document is the plan of record.
+
+## Decisions
+
+| Question | Decision |
+|---|---|
+| Users | Single local user, no login. Team use would need a server later. |
+| Agent edits | Change sets (below). Default mode **approval**; a workspace can switch to **auto**. |
+| Hierarchy | No organizations/departments in v1: workspaces contain conversations. |
+| Running commands | Not before phase 3 is done; then every command needs the user's approval. |
+
+## Core idea: change sets
+
+An agent never writes to disk directly. Its writes go to an overlay owned by its run; when it
+reads a file it has changed, it sees its own version. When the run ends, the touched files form
+one **change set**, shown as a diff.
+
+- **Approval mode:** the change set is applied when the user approves it.
+- **Auto mode:** it is applied as soon as the run ends.
+- Either way an applied change set can be reverted as a unit.
+- The hash of each file as the agent first saw it is recorded. If the file changed on disk
+  before apply (by the user or another agent's change set), apply reports a conflict instead of
+  overwriting.
+
+This one mechanism replaces both AIChatApp's proposals and OrgManager's snapshots and file
+locks.
+
+## Data model
+
+| Entity | Holds |
+|---|---|
+| `workspaces` | Project folder (root path), name, approval mode |
+| `providers` | Kind (openai, anthropic, openai-compatible for OpenRouter/vLLM/Ollama/LM Studio), base URL, secret id, optional local start command |
+| `agents` | Name, role, system prompt, provider + model, allowed tools, iteration limit. Global library, reusable across workspaces |
+| `conversations` | A channel inside a workspace; members are agents |
+| `messages` | Author (user/agent/system), markdown content, mentions, reply-to, status (streaming/complete/error) |
+| `attachments` | Images/files attached to a message |
+| `agent_runs` | One agent answering one trigger: status, iterations, error, token usage |
+| `tool_calls` | Each tool call in a run: tool, arguments, result, duration |
+| `change_sets`, `file_changes` | See above: per-file before/after content and base hash |
+| `tasks` | Task board: title, status, assignee (agent or user) |
+| `conversation_summaries` | Compacted history for long conversations |
+| `audit_events` | Notable actions |
+
+## Main-process services
+
+- **WorkspaceService:** sandboxed paths (nothing escapes the workspace root), file I/O,
+  the change-set overlay.
+- **ProviderService:** one interface for every provider: streaming, tool calling,
+  cancellation. One OpenAI-compatible adapter covers OpenAI, OpenRouter, vLLM, Ollama and
+  LM Studio; Anthropic gets its own.
+- **AgentRuntime:** the tool-calling loop, carrying over OrgManager's lessons: an iteration
+  cap that ends with "summarize what you did" instead of dropping the work, one retry on empty
+  replies, parsing JSON tool calls that small models print as text, cancellation everywhere,
+  and no error ever leaves a conversation hanging.
+- **Orchestrator:** decides who answers (mentions), queues runs, lets agents mention each
+  other with a hop limit to prevent loops.
+- **ChangeSetService:** diff, apply, reject, revert, conflict detection.
+- **ContextBuilder:** recent messages + conversation summary + workspace facts.
+- **LocalServerManager:** starts local model servers on demand and waits for them.
+
+IPC: request/response calls plus a **main→renderer event stream** (message deltas, run status,
+change-set updates). Every IPC input is validated with zod in the main process.
+
+## Agent tools (v1)
+
+- Read: `list_files`, `read_file`, `search_files`
+- Write (into the overlay): `write_file`, `edit_file`, `delete_path`, `create_directory`
+- Tasks: `create_task`, `update_task`
+- Later: `run_command`, with per-command approval
+
+## UI
+
+Three columns: workspaces and conversations on the left; the chat in the middle (markdown,
+code highlighting, live agent status such as `[12/60] edit_file(...)`); a right panel with
+change sets (diff view + approve/reject), tasks and agent details.
+
+Libraries: `react-markdown` + `shiki`, Monaco diff editor, TanStack Query.
+
+## Phases
+
+Each phase ends with something that runs, with tests.
+
+1. **Foundation and CI:** workspaces (pick a folder), conversations, human-only messages,
+   three-column layout, main→renderer events; GitHub Actions running typecheck, tests and a
+   build on Windows, macOS and Linux for every commit.
+2. **Providers and a single agent (no tools):** provider and agent settings, mention routing,
+   streamed replies, cancellation, token usage.
+3. **Tools and change sets:** the agent loop, read/write tools, diff view,
+   approve/reject/revert, conflict detection.
+4. **Multiple agents and tasks:** several agents per conversation, agent-to-agent mentions,
+   task board.
+5. **Local models and context:** starting vLLM/Ollama, conversation summaries, image
+   attachments (vision).
+6. **Distribution:** icons, code signing, auto-update, installers for all three systems.

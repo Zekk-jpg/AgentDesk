@@ -1,10 +1,13 @@
 import { app, BrowserWindow, safeStorage, shell } from 'electron';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { EVENT_CHANNEL } from '../shared/api';
 import { openDatabase } from './db/database';
 import type { Db } from './db/sqlite';
 import { registerIpc } from './ipc';
 import { SecretStore, type Encryptor } from './secrets/secretStore';
+import { AppServices } from './services/appServices';
+import type { EventSink } from './services/events';
 
 const isDev = !app.isPackaged;
 const devServerUrl = isDev ? process.env.ELECTRON_RENDERER_URL : undefined;
@@ -17,6 +20,15 @@ const electronEncryptor: Encryptor = {
   isAvailable: () => safeStorage.isAsyncEncryptionAvailable(),
   encrypt: (plainText) => safeStorage.encryptStringAsync(plainText),
   decrypt: (cipherText) => safeStorage.decryptStringAsync(cipherText)
+};
+
+/** Pushes app events to every open window. */
+const broadcast: EventSink = {
+  emit(event) {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) win.webContents.send(EVENT_CHANNEL, event);
+    }
+  }
 };
 
 function isTrustedUrl(url: string): boolean {
@@ -84,7 +96,7 @@ if (!app.requestSingleInstanceLock()) {
     const dataDir = app.getPath('userData');
     db = openDatabase(dataDir);
     const secrets = new SecretStore(path.join(dataDir, 'secrets.json'), electronEncryptor);
-    registerIpc({ dataDir, secrets, isTrustedUrl });
+    registerIpc({ dataDir, secrets, services: new AppServices(db, broadcast), isTrustedUrl });
 
     createMainWindow();
 

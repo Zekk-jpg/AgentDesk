@@ -18,6 +18,41 @@ export const migrations: readonly Migration[] = [
         updated_at TEXT NOT NULL
       );
     `
+  },
+  {
+    id: 2,
+    name: 'workspaces_conversations_messages',
+    sql: `
+      CREATE TABLE workspaces (
+        id            TEXT PRIMARY KEY,
+        name          TEXT NOT NULL,
+        root_path     TEXT NOT NULL UNIQUE,
+        approval_mode TEXT NOT NULL DEFAULT 'approval' CHECK (approval_mode IN ('approval', 'auto')),
+        created_at    TEXT NOT NULL,
+        updated_at    TEXT NOT NULL
+      );
+
+      CREATE TABLE conversations (
+        id           TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        title        TEXT NOT NULL,
+        created_at   TEXT NOT NULL,
+        updated_at   TEXT NOT NULL
+      );
+      CREATE INDEX idx_conversations_workspace ON conversations(workspace_id);
+
+      CREATE TABLE messages (
+        id              TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        author_kind     TEXT NOT NULL CHECK (author_kind IN ('user', 'agent', 'system')),
+        author_id       TEXT,
+        content         TEXT NOT NULL,
+        status          TEXT NOT NULL DEFAULT 'complete' CHECK (status IN ('streaming', 'complete', 'error')),
+        created_at      TEXT NOT NULL
+      );
+      -- rowid gives a stable insertion order even when timestamps tie.
+      CREATE INDEX idx_messages_conversation ON messages(conversation_id);
+    `
   }
 ];
 

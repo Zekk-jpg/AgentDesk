@@ -1,0 +1,134 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { ApprovalMode, Conversation, Message, Workspace } from '../../shared/domain';
+import { transaction, type Db } from '../db/sqlite';
+import { ConversationRepository } from '../repositories/conversationRepository';
+import { MessageRepository, type MessagePage } from '../repositories/messageRepository';
+import { WorkspaceRepository } from '../repositories/workspaceRepository';
+import type { EventSink } from './events';
+
+export const DEFAULT_CONVERSATION_TITLE = 'General';
+export const MAX_MESSAGE_LENGTH = 100_000;
+const MAX_NAME_LENGTH = 120;
+
+export class UserError extends Error {}
+
+function cleanName(value: string, what: string): string {
+  const name = value.trim().replace(/\s+/g, ' ');
+  if (!name) throw new UserError(`${what} cannot be empty.`);
+  if (name.length > MAX_NAME_LENGTH) throw new UserError(`${what} is too long (max ${MAX_NAME_LENGTH} characters).`);
+  return name;
+}
+
+/** Paths compare case-insensitively on Windows and macOS (their default filesystems). */
+function samePath(a: string, b: string): boolean {
+  return process.platform === 'linux' ? a === b : a.toLowerCase() === b.toLowerCase();
+}
+
+/**
+ * Application logic over the repositories. Knows nothing about Electron: the main process
+ * wires it to IPC and dialogs, tests use it directly.
+ */
+export class AppServices {
+  readonly workspaces: WorkspaceRepository;
+  readonly conversations: ConversationRepository;
+  readonly messages: MessageRepository;
+
+  constructor(
+    private readonly db: Db,
+    private readonly events: EventSink
+  ) {
+    this.workspaces = new WorkspaceRepository(db);
+    this.conversations = new ConversationRepository(db);
+    this.messages = new MessageRepository(db);
+  }
+
+  // ---- workspaces --------------------------------------------------------------------------
+
+  /**
+   * Adds an existing folder as a workspace, with a default conversation. Adding a folder that
+   * is already a workspace returns that workspace instead of creating a duplicate.
+   */
+  addWorkspace(folder: string, name?: string): Workspace {
+    const rootPath = path.resolve(folder);
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(rootPath);
+    } catch {
+      throw new UserError(`Folder not found: ${rootPath}`);
+    }
+    if (!stat.isDirectory()) throw new UserError(`Not a folder: ${rootPath}`);
+
+    const existing = this.workspaces.list().find((w) => samePath(w.rootPath, rootPath));
+    if (existing) return existing;
+
+    const workspace = transaction(this.db, () => {
+      const created = this.workspaces.create({
+        name: cleanName(name ?? (path.basename(rootPath) || rootPath), 'Workspace name'),
+        rootPath
+      });
+      this.conversations.create(created.id, DEFAULT_CONVERSATION_TITLE);
+      return created;
+    });
+    this.events.emit({ type: 'workspace.changed', workspaceId: workspace.id });
+    return workspace;
+  }
+
+  updateWorkspace(id: string, changes: { name?: string; approvalMode?: ApprovalMode }): Workspace {
+    const workspace = this.workspaces.update(id, {
+      ...changes,
+      ...(changes.name !== undefined && { name: cleanName(changes.name, 'Workspace name') })
+    });
+    this.events.emit({ type: 'workspace.changed', workspaceId: id });
+    return workspace;
+  }
+
+  /** Removes the workspace from the app. The folder and its files are never touched. */
+  removeWorkspace(id: string): void {
+    if (this.workspaces.delete(id)) this.events.emit({ type: 'workspace.removed', workspaceId: id });
+  }
+
+  // ---- conversations -----------------------------------------------------------------------
+
+  createConversation(workspaceId: string, title: string): Conversation {
+    if (!this.workspaces.get(workspaceId)) throw new UserError('Workspace not found.');
+    const conversation = this.conversations.create(workspaceId, cleanName(title, 'Conversation title'));
+    this.events.emit({ type: 'conversation.changed', workspaceId, conversationId: conversation.id });
+    return conversation;
+  }
+
+  renameConversation(id: string, title: string): Conversation {
+    const conversation = this.conversations.rename(id, cleanName(title, 'Conversation title'));
+    this.events.emit({ type: 'conversation.changed', workspaceId: conversation.workspaceId, conversationId: id });
+    return conversation;
+  }
+
+  deleteConversation(id: string): void {
+    const conversation = this.conversations.get(id);
+    if (!conversation) return;
+    this.conversations.delete(id);
+    this.events.emit({ type: 'conversation.removed', workspaceId: conversation.workspaceId, conversationId: id });
+  }
+
+  // ---- messages ----------------------------------------------------------------------------
+
+  listMessages(conversationId: string, options?: { limit?: number; beforeId?: string }): MessagePage {
+    return this.messages.list(conversationId, options);
+  }
+
+  sendUserMessage(conversationId: string, content: string): Message {
+    const text = content.trim();
+    if (!text) throw new UserError('Message cannot be empty.');
+    if (text.length > MAX_MESSAGE_LENGTH) throw new UserError('Message is too long.');
+    const conversation = this.conversations.get(conversationId);
+    if (!conversation) throw new UserError('Conversation not found.');
+
+    const message = transaction(this.db, () => {
+      const created = this.messages.create({ conversationId, authorKind: 'user', content: text });
+      this.conversations.touch(conversationId);
+      return created;
+    });
+    this.events.emit({ type: 'message.created', message });
+    return message;
+  }
+}

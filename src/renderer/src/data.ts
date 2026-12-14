@@ -1,0 +1,99 @@
+import { useEffect } from 'react';
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+  type QueryClient
+} from '@tanstack/react-query';
+import type { MessagePage } from '../../shared/api';
+import type { AppEvent, Conversation, Workspace } from '../../shared/domain';
+
+const api = () => window.agentDesk;
+
+export const keys = {
+  workspaces: ['workspaces'] as const,
+  conversations: (workspaceId: string) => ['conversations', workspaceId] as const,
+  messages: (conversationId: string) => ['messages', conversationId] as const
+};
+
+const PAGE_SIZE = 100;
+
+export const useWorkspaces = () => useQuery({ queryKey: keys.workspaces, queryFn: () => api().workspaces.list() });
+
+export const useConversations = (workspaceId: string | null) =>
+  useQuery({
+    queryKey: keys.conversations(workspaceId ?? ''),
+    queryFn: () => api().conversations.list(workspaceId!),
+    enabled: workspaceId !== null
+  });
+
+/** Pages are newest-first: pages[0] holds the latest messages, later pages go back in time. */
+export const useMessages = (conversationId: string) =>
+  useInfiniteQuery({
+    queryKey: keys.messages(conversationId),
+    queryFn: ({ pageParam }) =>
+      api().messages.list(conversationId, { limit: PAGE_SIZE, ...(pageParam && { beforeId: pageParam }) }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (page) => (page.hasMore ? page.messages[0]?.id : undefined)
+  });
+
+/**
+ * Puts a just-created item into the cached list before it is selected, so the selection never
+ * points at an item the list doesn't contain yet (the event-driven refetch may still be running).
+ */
+export function cacheWorkspace(client: QueryClient, workspace: Workspace): void {
+  client.setQueryData<Workspace[]>(keys.workspaces, (list) =>
+    list && !list.some((w) => w.id === workspace.id) ? [...list, workspace] : list
+  );
+}
+
+export function cacheConversation(client: QueryClient, conversation: Conversation): void {
+  client.setQueryData<Conversation[]>(keys.conversations(conversation.workspaceId), (list) =>
+    list && !list.some((c) => c.id === conversation.id) ? [...list, conversation] : list
+  );
+}
+
+function applyEvent(client: QueryClient, event: AppEvent): void {
+  switch (event.type) {
+    case 'workspace.changed':
+    case 'workspace.removed':
+      void client.invalidateQueries({ queryKey: keys.workspaces });
+      if (event.type === 'workspace.removed') client.removeQueries({ queryKey: keys.conversations(event.workspaceId) });
+      break;
+    case 'conversation.changed':
+    case 'conversation.removed':
+      void client.invalidateQueries({ queryKey: keys.conversations(event.workspaceId) });
+      if (event.type === 'conversation.removed') client.removeQueries({ queryKey: keys.messages(event.conversationId) });
+      break;
+    case 'message.created': {
+      const key = keys.messages(event.message.conversationId);
+      client.setQueryData<InfiniteData<MessagePage, string | undefined>>(key, (data) => {
+        if (!data?.pages[0]) return data;
+        const [latest, ...older] = data.pages;
+        if (latest.messages.some((m) => m.id === event.message.id)) return data;
+        return { ...data, pages: [{ ...latest, messages: [...latest.messages, event.message] }, ...older] };
+      });
+      break;
+    }
+  }
+}
+
+/** Keeps cached data in sync with events pushed by the main process. */
+export function useAppEvents(onEvent?: (event: AppEvent) => void): void {
+  const client = useQueryClient();
+  useEffect(
+    () =>
+      api().onEvent((event) => {
+        applyEvent(client, event);
+        onEvent?.(event);
+      }),
+    [client, onEvent]
+  );
+}
+
+/** Turns an IPC rejection into the message meant for the user. */
+export function errorText(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  return raw.replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, '');
+}

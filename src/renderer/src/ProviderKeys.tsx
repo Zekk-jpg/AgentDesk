@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { errorText } from './data';
 
 const PROVIDERS = [
   { id: 'openai', label: 'OpenAI' },
@@ -34,7 +35,7 @@ function ProviderKeyRow({ id, label }: { id: string; label: string }) {
   }, [id]);
 
   useEffect(() => {
-    refresh().catch((err: unknown) => setError(String(err)));
+    refresh().catch((err: unknown) => setError(errorText(err)));
   }, [refresh]);
 
   const run = async (action: () => Promise<void>) => {
@@ -44,7 +45,7 @@ function ProviderKeyRow({ id, label }: { id: string; label: string }) {
       await action();
       await refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorText(err));
     } finally {
       setBusy(false);
     }

@@ -37,16 +37,24 @@ real one.
 
 ```text
 src/
-  shared/api.ts        IPC contract shared by main, preload and renderer
+  shared/
+    api.ts             IPC contract shared by main, preload and renderer
+    domain.ts          domain types and the main→renderer event types
   main/                main process (Node + Electron APIs)
-    index.ts           app lifecycle, window, security settings
-    ipc.ts             IPC handlers (rejects calls from untrusted frames)
+    index.ts           app lifecycle, window, security settings, event broadcast
+    ipc.ts             IPC handlers: zod-validated, rejects untrusted frames
     db/                SQLite (node:sqlite) + migrations
+    repositories/      one class per table group, plain SQL
+    services/          application logic (no Electron imports, unit-tested)
     secrets/           OS-encrypted secret store (Electron safeStorage)
   preload/index.ts     sandboxed bridge: exposes window.agentDesk
-  renderer/            React UI (no Node access)
+  renderer/            React UI (no Node access); data via TanStack Query + events
 tests/                 Vitest unit tests (run in plain Node, no Electron)
+docs/design.md         architecture, decisions and the phase plan
 ```
+
+CI (`.github/workflows/ci.yml`) typechecks, builds and tests on Windows, macOS and Linux for
+every push to `main` and every pull request.
 
 ## Design rules
 
