@@ -51,9 +51,10 @@ real one.
 | Linux | `.AppImage` | yes |
 | Linux | `.deb` | no: the package manager does it |
 
-**Signing.** Unsigned builds work, but Windows SmartScreen warns before running them, and
-macOS blocks them and can't update them. Signing switches on when these repository secrets
-exist:
+**Signing.** Unsigned builds can't be installed on Windows PCs where Smart App Control is on
+(the default on new Windows 11 installs): it blocks them outright. Elsewhere SmartScreen warns
+before running them. macOS blocks unsigned builds and can't update them. Signing switches on
+when these repository secrets exist:
 
 - Windows: `WIN_CSC_LINK` (a `.pfx` certificate, base64) and `WIN_CSC_KEY_PASSWORD`.
 - macOS: `MAC_CSC_LINK` (a Developer ID Application `.p12`, base64) and

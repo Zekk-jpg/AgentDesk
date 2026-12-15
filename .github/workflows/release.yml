@@ -7,8 +7,9 @@
 #   macOS:   MAC_CSC_LINK (base64 .p12 Developer ID Application), MAC_CSC_KEY_PASSWORD,
 #            and for notarizing APPLE_API_KEY_P8 (the .p8 file's text), APPLE_API_KEY_ID,
 #            APPLE_API_ISSUER
-# Unsigned builds work, but Windows SmartScreen warns about them, and macOS blocks them
-# and can't update them.
+# Unsigned builds are blocked on Windows PCs with Smart App Control on (the default on new
+# Windows 11 installs) and get a SmartScreen warning elsewhere; macOS blocks them and can't
+# update them.
 name: Release
 
 on:
