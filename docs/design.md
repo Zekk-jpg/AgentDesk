@@ -146,8 +146,8 @@ Each phase ends with something that runs, with tests. Done: phases 1 to 6.
    - electron-builder makes an NSIS installer (Windows, per user), `.dmg` + `.zip` (macOS,
      Apple silicon and Intel) and AppImage + `.deb` (Linux). The icon is an SVG rendered to
      PNG by a script that uses Electron itself.
-   - Releases: pushing a `v*` tag builds all three on GitHub Actions and uploads them to a
-     draft GitHub release; publishing the draft releases it. CI runs typecheck, tests and a
+   - Releases: pushing a `v*` tag builds the installers on GitHub Actions (macOS only once a
+     Mac signing certificate is set up) and uploads them to a draft GitHub release; publishing the draft releases it. CI runs typecheck, tests and a
      build on all three systems for every push.
    - Updates (electron-updater, from GitHub releases): checked 10 s after start and every
      6 hours (can be turned off), downloaded in the background, installed on quit or with

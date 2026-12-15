@@ -38,8 +38,8 @@ real one.
 
 1. Raise `version` in `package.json`, commit, then tag and push: `git tag v0.2.0 && git push
    origin main v0.2.0`.
-2. `.github/workflows/release.yml` builds the installers on Windows, macOS and Linux and
-   uploads them, with the update files (`latest*.yml`, `.blockmap`), to a **draft** release.
+2. `.github/workflows/release.yml` builds the installers on Windows and Linux (and on macOS
+   once the `MAC_CSC_LINK` signing secret exists) and uploads them, with the update files (`latest*.yml`, `.blockmap`), to a **draft** release.
 3. Check the draft on GitHub and publish it. Installed copies find it within a few hours (or
    at once with Settings → Updates → Check for updates), download it in the background and
    install it on quit or with **Restart to update**.

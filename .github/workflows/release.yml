@@ -20,24 +20,37 @@ permissions:
   contents: write # to create the release and upload files
 
 jobs:
+  # Which systems to build. macOS only with a signing certificate: an unsigned Mac app is
+  # blocked by macOS and can't update itself, so it isn't worth shipping.
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - id: matrix
+        env:
+          HAS_MAC_CERT: ${{ secrets.MAC_CSC_LINK != '' }}
+        run: |
+          systems='{"os":"windows-latest","platform":"--win"},{"os":"ubuntu-latest","platform":"--linux"}'
+          if [ "$HAS_MAC_CERT" = "true" ]; then
+            systems="$systems"',{"os":"macos-latest","platform":"--mac"}'
+          else
+            echo "::notice::No MAC_CSC_LINK secret: macOS is not built."
+          fi
+          echo "matrix={\"include\":[$systems]}" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: plan
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            platform: --win
-          - os: macos-latest
-            platform: --mac
-          - os: ubuntu-latest
-            platform: --linux
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     env:
       # Secrets can't be used in a step's `if`; this flag can.
       HAS_APPLE_API_KEY: ${{ secrets.APPLE_API_KEY_P8 != '' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
