@@ -5,6 +5,7 @@ import { errorText, useAudit } from './data';
 const CATEGORY_LABEL: Record<AuditCategory, string> = {
   commands: 'Commands',
   changes: 'File changes',
+  git: 'Git',
   workspaces: 'Workspaces',
   agents: 'Agents',
   providers: 'Providers'

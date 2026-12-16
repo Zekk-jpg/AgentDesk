@@ -956,6 +956,7 @@ code {
 }
 
 .cs-actions {
+  flex-wrap: wrap;
   display: flex;
   gap: 6px;
   margin-bottom: 8px;
@@ -1459,4 +1460,102 @@ label.check {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+/* ---- git ---- */
+
+.git-bar {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+p.git-bar {
+  margin-top: 0;
+}
+
+.git-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.git-branch {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.git-count {
+  flex: 1;
+}
+
+.git-done {
+  margin: 6px 0 0;
+}
+
+.commit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  margin-top: 8px;
+}
+
+.commit-form .link-btn {
+  align-self: flex-start;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.git-files {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.git-files li {
+  padding: 2px 0;
+}
+
+.git-files label.check {
+  font-size: 12px;
+  align-items: baseline;
+}
+
+.git-change {
+  flex: none;
+  width: 56px;
+  color: var(--muted);
+}
+
+.git-added,
+.git-untracked {
+  color: var(--ok);
+}
+
+.git-deleted,
+.git-conflicted {
+  color: var(--error);
+}
+
+.git-path {
+  overflow-wrap: anywhere;
+}
+
+.commit-form textarea {
+  width: 100%;
+  resize: vertical;
+}
+
+.commit-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.git-error {
+  white-space: pre-wrap;
 }

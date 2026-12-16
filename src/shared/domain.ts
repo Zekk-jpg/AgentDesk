@@ -181,7 +181,7 @@ export interface ToolStep {
 export type CommandDecision = 'run' | 'apply-and-run' | 'deny';
 
 /** What an activity log entry is about. */
-export type AuditCategory = 'commands' | 'changes' | 'workspaces' | 'agents' | 'providers';
+export type AuditCategory = 'commands' | 'changes' | 'git' | 'workspaces' | 'agents' | 'providers';
 
 /**
  * One entry of the activity log: a notable action, by the user (`user`) or done by AgentDesk on
@@ -320,4 +320,44 @@ export type AppEvent =
   | { type: 'providers.changed' }
   | { type: 'agents.changed' }
   | { type: 'audit.added'; event: AuditEvent }
-  | { type: 'command_rules.changed'; workspaceId: string };
+  | { type: 'command_rules.changed'; workspaceId: string }
+  | { type: 'git.changed'; workspaceId: string };
+
+export type GitChange = 'added' | 'modified' | 'deleted' | 'renamed' | 'untracked' | 'conflicted';
+
+/** A file with uncommitted changes, as `git status` reports it. */
+export interface GitFile {
+  /** Relative to the workspace folder, with `/`. */
+  path: string;
+  /** A renamed file's old path (relative to the workspace folder, or to the repository when outside it). */
+  from: string | null;
+  change: GitChange;
+  /** Some of its change is staged / not staged. */
+  staged: boolean;
+  unstaged: boolean;
+}
+
+export type GitStatus =
+  /** Git isn't installed, or the folder can't be read. */
+  | { state: 'unavailable'; reason: string }
+  | { state: 'not-repo' }
+  | {
+      state: 'repo';
+      /** Null when no branch is checked out. */
+      branch: string | null;
+      /** Short hash of the current commit; null before the first commit. */
+      head: string | null;
+      upstream: string | null;
+      ahead: number;
+      behind: number;
+      /** Uncommitted files in the workspace folder (it may be part of a larger repository). */
+      files: GitFile[];
+      /** More files changed than are listed. */
+      truncated: boolean;
+    };
+
+export interface GitCommitResult {
+  /** Short hash of the new commit. */
+  hash: string;
+  files: number;
+}

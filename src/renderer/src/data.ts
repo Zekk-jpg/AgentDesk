@@ -19,6 +19,7 @@ export const keys = {
   agents: ['agents'] as const,
   members: (conversationId: string) => ['members', conversationId] as const,
   changeSets: (workspaceId: string) => ['change-sets', workspaceId] as const,
+  git: (workspaceId: string) => ['git', workspaceId] as const,
   changeSet: (id: string) => ['change-set', id] as const,
   steps: (runId: string) => ['steps', runId] as const,
   commands: (conversationId: string) => ['commands', conversationId] as const,
@@ -52,6 +53,18 @@ export const useMembers = (conversationId: string) =>
 /** A workspace's change sets, newest first (summaries without file contents). */
 export const useChangeSets = (workspaceId: string) =>
   useQuery({ queryKey: keys.changeSets(workspaceId), queryFn: () => api().changeSets.list(workspaceId) });
+
+/**
+ * The workspace's Git status. Files also change outside AgentDesk, so it is read again every
+ * 10 seconds while shown and when the window gets focus.
+ */
+export const useGitStatus = (workspaceId: string) =>
+  useQuery({
+    queryKey: keys.git(workspaceId),
+    queryFn: () => api().git.status(workspaceId),
+    refetchInterval: 10_000,
+    refetchOnWindowFocus: true
+  });
 
 /** One change set with the full text of each file, for the diff. */
 export const useChangeSet = (id: string | null) =>
@@ -197,6 +210,8 @@ function applyEvent(client: QueryClient, event: AppEvent): void {
       break;
     case 'command.ended':
       client.setQueryData<LiveCommand[]>(keys.commands(event.conversationId), (list) => list?.filter((c) => c.id !== event.commandId));
+      // A command may have changed files or made commits.
+      void client.invalidateQueries({ queryKey: ['git'] });
       break;
     case 'command_rules.changed':
       void client.invalidateQueries({ queryKey: keys.commandRules(event.workspaceId) });
@@ -204,7 +219,11 @@ function applyEvent(client: QueryClient, event: AppEvent): void {
     case 'audit.added':
       void client.invalidateQueries({ queryKey: ['audit'] });
       break;
+    case 'git.changed':
+      void client.invalidateQueries({ queryKey: keys.git(event.workspaceId) });
+      break;
     case 'change_set.changed':
+      void client.invalidateQueries({ queryKey: keys.git(event.workspaceId) });
       void client.invalidateQueries({ queryKey: keys.changeSets(event.workspaceId) });
       void client.invalidateQueries({ queryKey: keys.changeSet(event.changeSetId) });
       break;

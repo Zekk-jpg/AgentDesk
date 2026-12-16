@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ApplyResult, ChangeSet, ChangeSetDetail, ChangeSetStatus, Conflict, FileChangeKind, Workspace } from '../../shared/domain';
 import { errorText, useChangeSet, useChangeSets, useConversations } from './data';
 import { countChanges, diffLines, toHunks, type DiffLine } from '../../shared/diff';
+import { CommitChangeSet, GitBar } from './GitPanel';
 
 const STATUS_LABEL: Record<ChangeSetStatus, string> = {
   pending: 'Waiting for review',
@@ -29,14 +30,18 @@ export function ChangesPanel({
   if (!sets.data) return null;
   if (sets.data.length === 0) {
     return (
-      <p className="muted">
-        No changes yet. When an agent edits files, its changes appear here for you to review
-        {workspace.approvalMode === 'approval' ? ' before anything is written.' : '.'}
-      </p>
+      <>
+        <GitBar workspaceId={workspace.id} />
+        <p className="muted">
+          No changes yet. When an agent edits files, its changes appear here for you to review
+          {workspace.approvalMode === 'approval' ? ' before anything is written.' : '.'}
+        </p>
+      </>
     );
   }
   return (
     <div className="change-sets">
+      <GitBar workspaceId={workspace.id} />
       {sets.data.map((set) => (
         <ChangeSetCard
           key={set.id}
@@ -139,9 +144,12 @@ function ChangeSetBody({ id }: { id: string }) {
           </>
         )}
         {set.status === 'applied' && (
-          <button className="secondary small-btn" disabled={busy} onClick={() => void act('revert')}>
-            Revert
-          </button>
+          <>
+            <button className="secondary small-btn" disabled={busy} onClick={() => void act('revert')}>
+              Revert
+            </button>
+            <CommitChangeSet workspaceId={set.workspaceId} changeSetId={set.id} paths={set.files.map((f) => f.path)} agentName={set.agentName} />
+          </>
         )}
       </div>
       {error && <p className="error small">{error}</p>}

@@ -20,7 +20,7 @@ export function SettingsView() {
           Commands agents ran, changes applied and settings that changed what agents may do, in every workspace. Entries can't be
           changed or removed.
         </p>
-        <ActivityLog workspaceId={null} categories={['commands', 'changes', 'workspaces', 'agents', 'providers']} />
+        <ActivityLog workspaceId={null} categories={['commands', 'changes', 'git', 'workspaces', 'agents', 'providers']} />
       </section>
       <SystemInfo />
     </div>

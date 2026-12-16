@@ -198,6 +198,7 @@ Each phase ends with something that runs, with tests. Done: phases 1 to 6.
     changed and removed;
   - change sets: applied (by the user, automatically, or before a command; forced or not),
     rejected, reverted;
+  - Git: commits made from AgentDesk (hash, message, files);
   - workspaces: added, renamed, approval mode changed, removed;
   - agents: created, what they may do (file access, commands), other settings by name,
     renamed, removed;
@@ -224,3 +225,25 @@ Each phase ends with something that runs, with tests. Done: phases 1 to 6.
 - Rules are listed in the workspace's Workspace tab and removed there; they go with the
   workspace. Adding, changing and removing a rule and each run by a rule are in the activity
   log (runs by a rule as automatic).
+
+### After phase 6: Git
+
+- AgentDesk uses the installed `git` (found on the PATH), not a library: the user's own
+  identity, configuration, hooks and signing apply, and nothing is added to the app. Without
+  git, or outside a repository, the Changes tab says so and nothing else changes. Git runs
+  with English messages, no terminal prompts and no optional locks, so reading the status
+  never gets in the way of git the user runs.
+- The Changes tab starts with the branch (with ahead/behind against its upstream) and the
+  number of uncommitted files in the workspace folder; a workspace inside a larger repository
+  sees only its own folder. The status is read again every 10 seconds while shown, when the
+  window gets focus, and after change sets, commands and commits.
+- Commit… lists the uncommitted files with checkboxes (all ticked) and asks for a message.
+  An applied change set's card has its own Commit… with only its files and "Changes by
+  @agent" as the message.
+- Only the files ticked are committed: they are staged and committed by path (`git commit
+  -- paths`), so whatever else the user staged stays staged and is left out. Paths are passed
+  literally through a file (no wildcards, no command-line length limit). Files in a merge
+  conflict can't be ticked. When git refuses (a hook, no identity), its message is shown;
+  the files may then stay staged, as with git itself.
+- Commits are in the activity log (category Git). Push, pull and branches are left to git
+  itself for now: they need the network and credentials.

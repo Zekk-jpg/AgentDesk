@@ -8,6 +8,7 @@ import type { AppServices } from './services/appServices';
 import type { ChangeSetService } from './services/changeSetService';
 import type { AuditLog } from './services/auditLog';
 import type { CommandRules } from './services/commandRules';
+import type { GitService } from './services/gitService';
 import type { CommandService } from './services/commandService';
 import { UserError } from './services/errors';
 import type { ProviderService } from './services/providerService';
@@ -24,6 +25,7 @@ export interface IpcDeps {
   commands: CommandService;
   audit: AuditLog;
   commandRules: CommandRules;
+  git: GitService;
   tasks: TaskService;
   updates: UpdateService;
   /** Whether a frame URL belongs to our own renderer (not a remote or injected page). */
@@ -91,7 +93,7 @@ function makeHandle(deps: IpcDeps) {
 
 export function registerIpc(deps: IpcDeps): void {
   const handle = makeHandle(deps);
-  const { services, providers, agents, runner, changeSets, commands, audit, commandRules, tasks } = deps;
+  const { services, providers, agents, runner, changeSets, commands, audit, commandRules, git, tasks } = deps;
 
   handle(IpcChannel.appInfo, z.tuple([]), (): AppInfo => ({
     name: app.getName(),
@@ -233,6 +235,19 @@ export function registerIpc(deps: IpcDeps): void {
     z.tuple([id, z.enum(['run', 'apply-and-run', 'deny']), z.object({ remember: z.boolean().optional() })]),
     ([commandId, decision, options]) => commands.decide(commandId, decision, options)
   );
+  handle(IpcChannel.gitStatus, z.tuple([id]), ([workspaceId]) => git.status(workspaceId));
+  handle(
+    IpcChannel.gitCommit,
+    z.tuple([
+      id,
+      z.object({
+        message: z.string().max(20_000),
+        paths: z.array(z.string().min(1).max(4096)).max(5000),
+        changeSetId: id.optional()
+      })
+    ]),
+    ([workspaceId, input]) => git.commit(workspaceId, input)
+  );
   handle(IpcChannel.commandRulesList, z.tuple([id]), ([workspaceId]) => commandRules.list(workspaceId));
   handle(IpcChannel.commandRulesRemove, z.tuple([id]), ([ruleId]) => commandRules.remove(ruleId));
 
@@ -242,7 +257,7 @@ export function registerIpc(deps: IpcDeps): void {
     z.tuple([
       z.object({
         workspaceId: id.optional(),
-        category: z.enum(['commands', 'changes', 'workspaces', 'agents', 'providers']).optional(),
+        category: z.enum(['commands', 'changes', 'git', 'workspaces', 'agents', 'providers']).optional(),
         beforeId: z.number().int().positive().optional(),
         limit: z.number().int().min(1).max(500).optional()
       })

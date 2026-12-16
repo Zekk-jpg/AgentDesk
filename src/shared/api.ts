@@ -15,6 +15,8 @@ import type {
   ChangeSet,
   ChangeSetDetail,
   CommandDecision,
+  GitCommitResult,
+  GitStatus,
   CommandRule,
   Conversation,
   ConversationSummary,
@@ -182,6 +184,16 @@ export interface AgentDeskApi {
     /** With `remember`, a `run` or `apply-and-run` also allows this command here from now on. */
     decide(commandId: string, decision: CommandDecision, options?: { remember?: boolean }): Promise<void>;
   };
+  /** The workspace folder's Git repository, through the installed `git`. */
+  git: {
+    status(workspaceId: string): Promise<GitStatus>;
+    /**
+     * Commits these files (paths from `status`) with the message; other staged changes stay
+     * staged and are not committed. `changeSetId` names the change set being committed, for the
+     * activity log.
+     */
+    commit(workspaceId: string, input: { message: string; paths: string[]; changeSetId?: string }): Promise<GitCommitResult>;
+  };
   commandRules: {
     list(workspaceId: string): Promise<CommandRule[]>;
     remove(id: string): Promise<void>;
@@ -255,6 +267,8 @@ export const IpcChannel = {
   commandsDecide: 'commands:decide',
   auditList: 'audit:list',
   commandRulesList: 'command-rules:list',
+  gitStatus: 'git:status',
+  gitCommit: 'git:commit',
   commandRulesRemove: 'command-rules:remove',
   tasksList: 'tasks:list',
   tasksCreate: 'tasks:create',

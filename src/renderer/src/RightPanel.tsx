@@ -49,7 +49,7 @@ export function RightPanel({
         {tab === 'workspace' && <WorkspaceDetails key={workspace.id} workspace={workspace} />}
         {tab === 'changes' && <ChangesPanel workspace={workspace} openId={openChangeSetId} onOpen={onOpenChangeSet} />}
         {tab === 'tasks' && <TasksPanel workspace={workspace} conversationId={conversationId} />}
-        {tab === 'activity' && <ActivityLog key={workspace.id} workspaceId={workspace.id} categories={['commands', 'changes', 'workspaces']} />}
+        {tab === 'activity' && <ActivityLog key={workspace.id} workspaceId={workspace.id} categories={['commands', 'changes', 'git', 'workspaces']} />}
       </div>
     </aside>
   );
