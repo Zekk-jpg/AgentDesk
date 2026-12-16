@@ -198,7 +198,8 @@ Each phase ends with something that runs, with tests. Done: phases 1 to 6.
     changed and removed;
   - change sets: applied (by the user, automatically, or before a command; forced or not),
     rejected, reverted;
-  - Git: commits made from AgentDesk (hash, message, files);
+  - Git: commits made from AgentDesk (hash, message, files), pulls and pushes (with their
+    commits);
   - workspaces: added, renamed, approval mode changed, removed;
   - agents: created, what they may do (file access, commands), other settings by name,
     renamed, removed;
@@ -245,5 +246,19 @@ Each phase ends with something that runs, with tests. Done: phases 1 to 6.
   literally through a file (no wildcards, no command-line length limit). Files in a merge
   conflict can't be ticked. When git refuses (a hook, no identity), its message is shown;
   the files may then stay staged, as with git itself.
-- Commits are in the activity log (category Git). Push, pull and branches are left to git
-  itself for now: they need the network and credentials.
+- Commits are in the activity log (category Git). Branches (switching, creating, merging)
+  are left to git itself.
+- Fetch, Pull and Push (shown when the repository has a remote): credentials come from the
+  user's git setup (credential manager, SSH agent); AgentDesk never sees them, and git never
+  waits on a terminal prompt. They may take up to 10 minutes, and one Git action at a time
+  runs per workspace.
+  - Fetch gets new commits without changing files; the bar then shows how far behind the
+    branch is.
+  - Pull fetches and then only fast-forwards (`merge --ff-only`): it never merges, rebases
+    or overwrites uncommitted work. When both sides have new commits, it says so and leaves
+    the merge or rebase to the user in git.
+  - Push sends the branch to its upstream and never forces; a rejected push shows git's
+    message. A branch without an upstream is published to the only remote (or `origin`)
+    and tracks it from then on.
+  - Pulls and pushes are in the activity log with their commits; fetches are not (they
+    change nothing the user works with).

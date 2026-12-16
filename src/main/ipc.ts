@@ -248,6 +248,9 @@ export function registerIpc(deps: IpcDeps): void {
     ]),
     ([workspaceId, input]) => git.commit(workspaceId, input)
   );
+  handle(IpcChannel.gitFetch, z.tuple([id]), ([workspaceId]) => git.fetch(workspaceId));
+  handle(IpcChannel.gitPull, z.tuple([id]), ([workspaceId]) => git.pull(workspaceId));
+  handle(IpcChannel.gitPush, z.tuple([id]), ([workspaceId]) => git.push(workspaceId));
   handle(IpcChannel.commandRulesList, z.tuple([id]), ([workspaceId]) => commandRules.list(workspaceId));
   handle(IpcChannel.commandRulesRemove, z.tuple([id]), ([ruleId]) => commandRules.remove(ruleId));
 

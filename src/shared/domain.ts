@@ -348,13 +348,21 @@ export type GitStatus =
       /** Short hash of the current commit; null before the first commit. */
       head: string | null;
       upstream: string | null;
+      /** Commits on the branch that its upstream doesn't have, and the other way round (as of the last fetch). */
       ahead: number;
       behind: number;
+      /** Names of the repository's remotes. */
+      remotes: string[];
       /** Uncommitted files in the workspace folder (it may be part of a larger repository). */
       files: GitFile[];
       /** More files changed than are listed. */
       truncated: boolean;
     };
+
+/** What a fetch, pull or push did, in a sentence. */
+export interface GitSyncResult {
+  message: string;
+}
 
 export interface GitCommitResult {
   /** Short hash of the new commit. */

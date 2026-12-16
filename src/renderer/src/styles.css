@@ -1559,3 +1559,13 @@ p.git-bar {
 .git-error {
   white-space: pre-wrap;
 }
+
+.git-sync {
+  margin-top: 8px;
+}
+
+.git-sync-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}

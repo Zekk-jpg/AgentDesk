@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { GitChange, GitCommitResult, GitFile, GitStatus } from '../../shared/domain';
+import type { GitChange, GitCommitResult, GitFile, GitStatus, GitSyncResult } from '../../shared/domain';
 import { errorText, useGitStatus } from './data';
 
 const CHANGE_LABEL: Record<GitChange, string> = {
@@ -62,6 +62,7 @@ export function GitBar({ workspaceId }: { workspaceId: string }) {
           Committed {files(done.files)} as <span className="mono">{done.hash}</span>.
         </p>
       )}
+      <GitSync workspaceId={workspaceId} status={data} />
       {open && (
         <CommitForm
           workspaceId={workspaceId}
@@ -75,6 +76,58 @@ export function GitBar({ workspaceId }: { workspaceId: string }) {
         />
       )}
     </section>
+  );
+}
+
+type SyncAction = 'fetch' | 'pull' | 'push';
+
+const SYNC_BUSY: Record<SyncAction, string> = { fetch: 'Fetching…', pull: 'Pulling…', push: 'Pushing…' };
+
+const commits = (n: number) => `${n} commit${n === 1 ? '' : 's'}`;
+
+/** Fetch, Pull and Push, with what the last one did. Credentials come from the user's git setup. */
+function GitSync({ workspaceId, status }: { workspaceId: string; status: Extract<GitStatus, { state: 'repo' }> }) {
+  const [busy, setBusy] = useState<SyncAction | null>(null);
+  const [result, setResult] = useState<GitSyncResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  if (status.remotes.length === 0) return null;
+  const canPush = status.branch !== null && status.head !== null && (status.upstream ? status.ahead > 0 : true);
+  const canPull = status.branch !== null && status.upstream !== null && status.behind > 0;
+
+  const run = async (action: SyncAction) => {
+    setBusy(action);
+    setResult(null);
+    setError(null);
+    try {
+      setResult(await window.agentDesk.git[action](workspaceId));
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="git-sync">
+      <div className="git-sync-actions">
+        <button className="secondary small-btn" disabled={busy !== null} onClick={() => void run('fetch')} title="Get new commits from the remote without changing any file">
+          {busy === 'fetch' ? SYNC_BUSY.fetch : 'Fetch'}
+        </button>
+        {canPull && (
+          <button className="secondary small-btn" disabled={busy !== null} onClick={() => void run('pull')}>
+            {busy === 'pull' ? SYNC_BUSY.pull : `Pull ${commits(status.behind)}`}
+          </button>
+        )}
+        {canPush && (
+          <button className="secondary small-btn" disabled={busy !== null} onClick={() => void run('push')}>
+            {busy === 'push' ? SYNC_BUSY.push : status.upstream ? `Push ${commits(status.ahead)}` : 'Publish branch'}
+          </button>
+        )}
+      </div>
+      {result && <p className="small git-done">{result.message}</p>}
+      {error && <p className="error small git-error">{error}</p>}
+    </div>
   );
 }
 

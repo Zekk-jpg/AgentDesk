@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GitStatus } from '../src/shared/domain';
 import { migrate } from '../src/main/db/migrations';
 import { openSqlite, type Db } from '../src/main/db/sqlite';
@@ -13,6 +13,9 @@ import { RecordingEventSink } from '../src/main/services/events';
 import { GitMissingError, GitService, parseStatus } from '../src/main/services/gitService';
 import { FileView } from '../src/main/workspace/fileView';
 import { Sandbox } from '../src/main/workspace/sandbox';
+
+// Each test runs many git commands, and starting git is slow on Windows.
+vi.setConfig({ testTimeout: 60_000 });
 
 let db: Db;
 let repo: string;
@@ -91,7 +94,7 @@ describe('git status', () => {
 
   it('lists the uncommitted files of the workspace folder', async () => {
     const { id } = app.addWorkspace(repo, 'Repo');
-    expect(await git.status(id)).toEqual({ state: 'repo', branch: 'main', head: expect.stringMatching(/^[0-9a-f]{7}$/), upstream: null, ahead: 0, behind: 0, files: [], truncated: false });
+    expect(await git.status(id)).toEqual({ state: 'repo', branch: 'main', head: expect.stringMatching(/^[0-9a-f]{7}$/), upstream: null, ahead: 0, behind: 0, remotes: [], files: [], truncated: false });
 
     write('a.txt', 'one!\n');
     fs.rmSync(path.join(repo, 'b.txt'));
@@ -223,7 +226,7 @@ describe('git commit', () => {
     const result = await git.commit(id, { message: 'Many files', paths: names });
     expect(result.files).toBe(1500);
     expect((await repoStatus(id)).files).toEqual([]);
-  }, 120_000);
+  }, 180_000);
 
   it('commits a deletion and a rename that were already staged', async () => {
     const { id } = app.addWorkspace(repo, 'Repo');
@@ -232,5 +235,141 @@ describe('git commit', () => {
     await git.commit(id, { message: 'Staged ones', paths: ['b.txt', 'new name.txt'] });
     expect(committed()).toEqual(['Staged ones', 'D\tb.txt', 'R100\told name.txt\tnew name.txt']);
     expect(sh(['status', '--porcelain'])).toBe('');
+  });
+});
+
+describe('fetch, pull and push', () => {
+  let remote: string;
+  let other: string;
+
+  /** A bare repository as the remote, and a second clone standing for someone else. */
+  beforeEach(() => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'agentdesk-remote-'));
+    remote = path.join(base, 'remote.git');
+    other = path.join(base, 'other');
+    sh(['init', '-q', '--bare', '-b', 'main', remote], base);
+    sh(['remote', 'add', 'origin', remote]);
+  });
+
+  afterEach(() => {
+    fs.rmSync(path.dirname(remote), { recursive: true, force: true });
+  });
+
+  function cloneOther() {
+    sh(['clone', '-q', remote, other], path.dirname(remote));
+    sh(['config', 'user.name', 'Other'], other);
+    sh(['config', 'user.email', 'other@example.com'], other);
+    sh(['config', 'commit.gpgsign', 'false'], other);
+  }
+
+  function commitOther(file: string, content: string, message: string) {
+    fs.writeFileSync(path.join(other, file), content);
+    sh(['add', '-A'], other);
+    sh(['commit', '-q', '-m', message], other);
+    sh(['push', '-q'], other);
+  }
+
+  const gitEntries = () =>
+    new AuditLog(db, events)
+      .list({ category: 'git' })
+      .events.reverse()
+      .map((e) => [e.action, e.summary, e.detail]);
+
+  it('publishes a branch without an upstream, then pushes new commits to it', async () => {
+    const { id } = app.addWorkspace(repo, 'Repo');
+    expect(await repoStatus(id)).toMatchObject({ upstream: null, remotes: ['origin'] });
+
+    expect(await git.push(id)).toEqual({ message: 'Published main to origin (1 commit); it now tracks origin/main.' });
+    expect(await repoStatus(id)).toMatchObject({ upstream: 'origin/main', ahead: 0, behind: 0 });
+    expect(sh(['log', '--format=%s', 'main'], remote).trim()).toBe('Initial');
+    expect(await git.push(id)).toEqual({ message: 'Nothing to push: origin/main already has every commit.' });
+
+    write('a.txt', 'one!\n');
+    await git.commit(id, { message: 'Second', paths: ['a.txt'] });
+    write('b.txt', 'two!\n');
+    await git.commit(id, { message: 'Third', paths: ['b.txt'] });
+    expect(await repoStatus(id)).toMatchObject({ ahead: 2 });
+    expect(await git.push(id)).toEqual({ message: 'Pushed 2 commits to origin/main.' });
+    expect(sh(['log', '--format=%s', 'main'], remote).trim().split('\n')).toEqual(['Third', 'Second', 'Initial']);
+    expect(await repoStatus(id)).toMatchObject({ ahead: 0 });
+
+    expect(gitEntries().filter(([action]) => action === 'git.pushed')).toEqual([
+      ['git.pushed', 'Published main to origin/main (1 commit)', expect.stringMatching(/^[0-9a-f]{7} Initial$/)],
+      ['git.pushed', 'Pushed 2 commits from main to origin/main', expect.stringMatching(/^[0-9a-f]{7} Third\n[0-9a-f]{7} Second$/)]
+    ]);
+  });
+
+  it('fetches without changing files, and pulls by moving the branch forward', async () => {
+    const { id } = app.addWorkspace(repo, 'Repo');
+    await git.push(id);
+    cloneOther();
+    commitOther('a.txt', 'from the other side\n', 'Other change');
+    commitOther('new.txt', 'new\n', 'Other file');
+
+    expect(await git.fetch(id)).toEqual({ message: '2 new commits on origin/main.' });
+    expect(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8')).toBe('one\n');
+    expect(await repoStatus(id)).toMatchObject({ behind: 2, ahead: 0 });
+
+    write('b.txt', 'my own work\n'); // uncommitted, not touched by the pull
+    expect(await git.pull(id)).toEqual({ message: 'Pulled 2 commits from origin/main; 2 files changed.' });
+    expect(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8')).toBe('from the other side\n');
+    expect(fs.readFileSync(path.join(repo, 'b.txt'), 'utf8')).toBe('my own work\n');
+    expect(await repoStatus(id)).toMatchObject({ behind: 0, files: [expect.objectContaining({ path: 'b.txt' })] });
+    expect(await git.pull(id)).toEqual({ message: 'Already up to date with origin/main.' });
+    expect(await git.fetch(id)).toEqual({ message: 'Up to date with origin/main.' });
+
+    expect(gitEntries().filter(([action]) => action === 'git.pulled')).toEqual([
+      ['git.pulled', 'Pulled 2 commits into main from origin/main (2 files changed)', expect.stringMatching(/Other file\n[0-9a-f]{7} Other change$/)]
+    ]);
+    expect(events.events.filter((e) => e.type === 'git.changed').length).toBeGreaterThan(0);
+  });
+
+  it('does not merge diverged branches, overwrite local changes or force a push', async () => {
+    const { id } = app.addWorkspace(repo, 'Repo');
+    await git.push(id);
+    cloneOther();
+    commitOther('a.txt', 'theirs\n', 'Theirs');
+
+    // Local changes to a file the pull would change: git refuses, nothing is lost.
+    write('a.txt', 'unsaved mine\n');
+    await expect(git.pull(id)).rejects.toThrow(/Git could not pull:[\s\S]*a\.txt/);
+    expect(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8')).toBe('unsaved mine\n');
+
+    // Both sides have commits: no merge, no rebase, no forced push.
+    await git.commit(id, { message: 'Mine', paths: ['a.txt'] });
+    await expect(git.pull(id)).rejects.toThrow(/main and origin\/main have both moved on \(1 commit here, 1 commit there\)\. Merge or rebase them in Git/);
+    await expect(git.push(id)).rejects.toThrow(/Git could not push:/);
+    expect(sh(['log', '--format=%s', 'main'], remote).trim().split('\n')).toEqual(['Theirs', 'Initial']);
+    expect(sh(['log', '--format=%s']).trim().split('\n')).toEqual(['Mine', 'Initial']);
+  });
+
+  it('explains what it cannot do', async () => {
+    const { id } = app.addWorkspace(repo, 'Repo');
+    await expect(git.pull(id)).rejects.toThrow(/main has no upstream branch to pull from/);
+    sh(['remote', 'remove', 'origin']);
+    await expect(git.push(id)).rejects.toThrow(/no remote to push to/);
+    await expect(git.fetch(id)).rejects.toThrow(/no remote to fetch from/);
+    sh(['remote', 'add', 'origin', remote]);
+    sh(['remote', 'add', 'backup', remote]);
+    await expect(git.push(id)).resolves.toMatchObject({ message: expect.stringContaining('Published main to origin') });
+    sh(['checkout', '-q', '--detach']);
+    await expect(git.push(id)).rejects.toThrow(/No branch is checked out/);
+  });
+
+  it('does one thing at a time per workspace', async () => {
+    let release!: () => void;
+    const slow = new GitService(db, events, {
+      run: async (args, cwd, options) => {
+        if (args[0] === 'fetch') await new Promise<void>((resolve) => (release = resolve));
+        const { runGit } = await import('../src/main/services/gitService');
+        return runGit(args, cwd, options);
+      }
+    });
+    const { id } = app.addWorkspace(repo, 'Repo');
+    const first = slow.fetch(id);
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    await expect(slow.push(id)).rejects.toThrow(/still busy/);
+    release();
+    await expect(first).resolves.toMatchObject({ message: expect.stringContaining('Fetched') });
   });
 });

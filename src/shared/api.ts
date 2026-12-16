@@ -17,6 +17,7 @@ import type {
   CommandDecision,
   GitCommitResult,
   GitStatus,
+  GitSyncResult,
   CommandRule,
   Conversation,
   ConversationSummary,
@@ -193,6 +194,12 @@ export interface AgentDeskApi {
      * activity log.
      */
     commit(workspaceId: string, input: { message: string; paths: string[]; changeSetId?: string }): Promise<GitCommitResult>;
+    /** Gets the remote's new commits without changing any file. */
+    fetch(workspaceId: string): Promise<GitSyncResult>;
+    /** Fetches and moves the branch forward to its upstream; never merges or rebases. */
+    pull(workspaceId: string): Promise<GitSyncResult>;
+    /** Pushes the branch to its upstream (or publishes it to the remote); never forces. */
+    push(workspaceId: string): Promise<GitSyncResult>;
   };
   commandRules: {
     list(workspaceId: string): Promise<CommandRule[]>;
@@ -269,6 +276,9 @@ export const IpcChannel = {
   commandRulesList: 'command-rules:list',
   gitStatus: 'git:status',
   gitCommit: 'git:commit',
+  gitFetch: 'git:fetch',
+  gitPull: 'git:pull',
+  gitPush: 'git:push',
   commandRulesRemove: 'command-rules:remove',
   tasksList: 'tasks:list',
   tasksCreate: 'tasks:create',
