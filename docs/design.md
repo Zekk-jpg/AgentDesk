@@ -155,3 +155,13 @@ Each phase ends with something that runs, with tests. Done: phases 1 to 6.
    - Signing is configured but needs certificates: it switches on when the certificate
      secrets are set, and notarizing when the Apple API key is. Without them builds are
      unsigned.
+   - Windows signing (decided after 0.1.0): unsigned installers are blocked outright where
+     Smart App Control is on, so signing is required, not optional. Azure Artifact Signing
+     takes individuals only from the US and Canada; the SignPath Foundation's free open-source
+     program is used instead (publisher "SignPath Foundation"). Its rules shape the release
+     workflow: signing requests come from the GitHub workflow, each release is approved by
+     hand, only AgentDesk's own files are signed (`AgentDesk.exe` and the installer, not
+     Electron's DLLs), and the version information is checked. After SignPath signs the
+     installer, `latest.yml` and the blockmap are recomputed. Open: whether Smart App Control
+     also needs the uninstaller and Electron's DLLs signed; to be tested with the first
+     test-signed build.

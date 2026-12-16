@@ -6,6 +6,9 @@ software projects together.
 Built with **TypeScript + Electron + React**, bundled by **electron-vite**, packaged with
 **electron-builder**.
 
+Downloads are on the [releases page](https://github.com/Zekk-jpg/AgentDesk/releases).
+[Code signing policy](CODE_SIGNING_POLICY.md): how the Windows files are signed.
+
 ## Getting started
 
 Requires Node.js 24 or newer.
@@ -40,7 +43,12 @@ real one.
    origin main v0.2.0`.
 2. `.github/workflows/release.yml` builds the installers on Windows and Linux (and on macOS
    once the `MAC_CSC_LINK` signing secret exists) and uploads them, with the update files (`latest*.yml`, `.blockmap`), to a **draft** release.
-3. Check the draft on GitHub and publish it. Installed copies find it within a few hours (or
+3. Check the draft on GitHub, add release notes and publish it. Once releases are signed
+   through SignPath, the notes must end with: `Free code signing provided by
+   [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+   [Code signing policy](https://github.com/Zekk-jpg/AgentDesk/blob/main/CODE_SIGNING_POLICY.md)`.
+   The draft's files can't be replaced afterwards without breaking signatures and checksums, so
+   don't re-upload them by hand. Installed copies find it within a few hours (or
    at once with Settings → Updates → Check for updates), download it in the background and
    install it on quit or with **Restart to update**.
 
@@ -53,13 +61,27 @@ real one.
 
 **Signing.** Unsigned builds can't be installed on Windows PCs where Smart App Control is on
 (the default on new Windows 11 installs): it blocks them outright. Elsewhere SmartScreen warns
-before running them. macOS blocks unsigned builds and can't update them. Signing switches on
-when these repository secrets exist:
+before running them. macOS blocks unsigned builds and can't update them.
 
-- Windows: `WIN_CSC_LINK` (a `.pfx` certificate, base64) and `WIN_CSC_KEY_PASSWORD`.
-- macOS: `MAC_CSC_LINK` (a Developer ID Application `.p12`, base64) and
-  `MAC_CSC_KEY_PASSWORD`; for notarizing also `APPLE_API_KEY_P8` (the `.p8` file's text),
-  `APPLE_API_KEY_ID` and `APPLE_API_ISSUER` (an App Store Connect API key).
+Windows releases are to be signed through the SignPath Foundation's free open-source program;
+see the [code signing policy](CODE_SIGNING_POLICY.md). Signing switches on when these exist in
+the repository settings (Secrets and variables → Actions):
+
+- Secret `SIGNPATH_API_TOKEN` and variable `SIGNPATH_ORGANIZATION_ID`; optionally the variables
+  `SIGNPATH_PROJECT_SLUG` (default `AgentDesk`) and `SIGNPATH_SIGNING_POLICY` (`test-signing` by
+  default, `release-signing` for releases). The SignPath project needs the artifact
+  configurations `app` and `installer` from [`.signpath/artifact-configurations`](.signpath/artifact-configurations).
+- Variable `WIN_PUBLISHER_NAME`, the certificate's subject name, once releases are signed:
+  installed copies then accept only updates signed by that publisher.
+
+To try signing without releasing, run the Release workflow by hand (Actions → Release → Run
+workflow): it builds and signs but publishes nothing, and keeps the files for a week.
+
+A certificate of your own works too: secrets `WIN_CSC_LINK` (a `.pfx` file, base64) and
+`WIN_CSC_KEY_PASSWORD`. macOS is built only with a Developer ID Application certificate:
+`MAC_CSC_LINK` (the `.p12`, base64) and `MAC_CSC_KEY_PASSWORD`; for notarizing also
+`APPLE_API_KEY_P8` (the `.p8` file's text), `APPLE_API_KEY_ID` and `APPLE_API_ISSUER` (an App
+Store Connect API key).
 
 Releases go to the GitHub repository named under `publish` in `electron-builder.yml`;
 change it there if the repository is elsewhere. Updates need that repository (or at least
@@ -96,7 +118,8 @@ tests/                 Vitest unit tests (run in plain Node, no Electron)
 docs/design.md         architecture, decisions and the phase plan
 build/                 icon source and installer resources (electron-builder)
 resources/icon.png     window icon
-scripts/               build helpers (icon rendering)
+scripts/               build helpers (icon rendering, update checksums after signing)
+.signpath/             SignPath artifact configurations (what is signed, and the rules)
 .github/workflows/     CI (typecheck, build, tests on three systems) and releases
 ```
 

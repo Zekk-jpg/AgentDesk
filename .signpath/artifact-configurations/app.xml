@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SignPath artifact configuration "app": signs AgentDesk.exe before the installer is built.
+  The GitHub artifact holds only AgentDesk.exe (taken from release/win-unpacked). electron-builder writes its product version
+  in Windows' four-part form, so 0.2.0 appears as 0.2.0.0.
+  This file is the source of the configuration with the slug "app" in the SignPath project;
+  change it there too when it changes here.
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="AgentDesk.exe" product-name="AgentDesk" product-version="${version}.0">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>
