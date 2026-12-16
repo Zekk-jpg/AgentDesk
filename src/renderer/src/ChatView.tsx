@@ -355,6 +355,7 @@ function formatElapsed(since: string | null, now: number): string {
 function CommandCard({ command }: { command: LiveCommand }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [remember, setRemember] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const running = command.state === 'running';
   const files = command.unappliedFiles;
@@ -373,7 +374,7 @@ function CommandCard({ command }: { command: LiveCommand }) {
     setBusy(true);
     setError(null);
     try {
-      await window.agentDesk.commands.decide(command.id, decision);
+      await window.agentDesk.commands.decide(command.id, decision, { remember: remember && decision !== 'deny' });
     } catch (err) {
       setError(errorText(err));
       setBusy(false);
@@ -386,6 +387,7 @@ function CommandCard({ command }: { command: LiveCommand }) {
         {running ? (
           <>
             Running{command.cwd && <> in <span className="mono">{command.cwd}</span></>} · {formatElapsed(command.startedAt, now)}
+            {command.allowedByRule && <span className="muted"> · allowed without asking</span>}
           </>
         ) : (
           <>
@@ -411,6 +413,17 @@ function CommandCard({ command }: { command: LiveCommand }) {
             It runs on your computer with your permissions and can change or delete files outside the change review. It is stopped after{' '}
             {command.timeoutSeconds} s.
           </p>
+          <label className="check small remember">
+            <input type="checkbox" checked={remember} disabled={busy} onChange={(e) => setRemember(e.target.checked)} />
+            Always allow this exact command here, without asking
+          </label>
+          {remember && (
+            <p className="muted small">
+              Any agent in this workspace that can run commands may then run it
+              {command.cwd ? ' in this folder' : ''} without asking.
+              {files.length > 0 && ' Your choice about unapplied changes is remembered too.'} You can remove it in the Workspace tab.
+            </p>
+          )}
           <div className="command-actions">
             {files.length > 0 ? (
               <>

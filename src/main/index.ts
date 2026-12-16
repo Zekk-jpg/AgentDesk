@@ -12,6 +12,7 @@ import { AgentService } from './services/agentService';
 import { AppServices } from './services/appServices';
 import { ChangeSetService } from './services/changeSetService';
 import { AuditLog } from './services/auditLog';
+import { CommandRules } from './services/commandRules';
 import { CommandService } from './services/commandService';
 import { LocalServerManager } from './services/localServers';
 import { ProviderService } from './services/providerService';
@@ -164,7 +165,7 @@ if (!app.requestSingleInstanceLock()) {
       unsupportedReason: updateUnsupportedReason()
     });
     updates.start();
-    registerIpc({ dataDir, services, providers, agents, runner: agentRunner, changeSets, commands, audit, tasks, updates, isTrustedUrl });
+    registerIpc({ dataDir, services, providers, agents, runner: agentRunner, changeSets, commands, audit, commandRules: new CommandRules(db, broadcast), tasks, updates, isTrustedUrl });
     providers.importLegacyKeys().catch((error: unknown) => console.error('[providers] importing saved keys failed:', error));
 
     createMainWindow();

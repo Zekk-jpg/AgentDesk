@@ -10,6 +10,7 @@ import { AgentRunner } from '../src/main/services/agentRunner';
 import { AgentService, parseMentions } from '../src/main/services/agentService';
 import { AppServices, UserError } from '../src/main/services/appServices';
 import { AuditLog } from '../src/main/services/auditLog';
+import { CommandRules } from '../src/main/services/commandRules';
 import { ChangeSetService } from '../src/main/services/changeSetService';
 import { TaskService } from '../src/main/services/taskService';
 import { RecordingEventSink } from '../src/main/services/events';
@@ -526,14 +527,14 @@ describe('running commands', () => {
   const onDisk = (rel: string) => (fs.existsSync(path.join(tmp, rel)) ? fs.readFileSync(path.join(tmp, rel), 'utf8') : null);
 
   /** Waits for the conversation's command to ask for approval, then answers. */
-  async function answer(decision: 'run' | 'apply-and-run' | 'deny') {
+  async function answer(decision: 'run' | 'apply-and-run' | 'deny', remember = false) {
     let id = '';
     await vi.waitFor(() => {
       const [live] = runner.commands.live(conversationId);
       expect(live?.state).toBe('awaiting-approval');
       id = live!.id;
     });
-    runner.commands.decide(id, decision);
+    runner.commands.decide(id, decision, { remember });
   }
 
   /** Activity log entries about commands and changes, oldest first. */
@@ -549,8 +550,9 @@ describe('running commands', () => {
 
   /** One model call with these tool calls, then a closing text reply. */
   const scriptCalls = (...turns: ReturnType<typeof toolCall>[][]) => {
+    const before = fake.requests.length; // counted from the next model call
     fake.script = async (request, n) => {
-      const calls = turns[n - 1];
+      const calls = turns[n - 1 - before];
       if (calls) return { stopReason: 'tool_use', toolCalls: calls };
       request.onText('Done.');
       return { stopReason: 'end' };
@@ -717,6 +719,109 @@ describe('running commands', () => {
     expect(results[2]).toContain(`${path.sep}pkg`);
     // Commands refused before asking are not in the log; the one that ran says where.
     expect(activity()).toEqual([['command.ran', expect.any(String), expect.stringContaining('\n(in pkg)')]]);
+  });
+
+  describe('allowed commands', () => {
+    const rules = () => new CommandRules(db, events).list(app.workspaces.list()[0]!.id);
+    /** How many times the user was asked. */
+    const asked = () => events.events.filter((e) => e.type === 'command.changed' && e.command.state === 'awaiting-approval').length;
+    const check = node("console.log('checked')");
+
+    it('runs an allowed command without asking, but only that exact command in that folder', async () => {
+      fs.mkdirSync(path.join(tmp, 'pkg'));
+      await commander();
+      scriptCalls([toolCall('c1', 'run_command', { command: check })]);
+      app.sendUserMessage(conversationId, 'Check');
+      await answer('run', true);
+      await runner.idle();
+      expect(rules()).toMatchObject([{ command: check, cwd: '', applyChanges: null }]);
+      expect(asked()).toBe(1);
+
+      scriptCalls([toolCall('c2', 'run_command', { command: check })]);
+      await say('Check again'); // would wait forever if it asked
+      expect(asked()).toBe(1);
+      expect(lastResults()[0]!.content).toContain('checked');
+      expect(events.events).toContainEqual(
+        expect.objectContaining({ type: 'command.changed', command: expect.objectContaining({ state: 'running', allowedByRule: true }) })
+      );
+
+      // Another command, or the same one elsewhere, still asks.
+      scriptCalls([toolCall('c3', 'run_command', { command: `${check} ` })]);
+      app.sendUserMessage(conversationId, 'Other');
+      await answer('deny');
+      await runner.idle();
+      scriptCalls([toolCall('c4', 'run_command', { command: check, cwd: 'pkg' })]);
+      app.sendUserMessage(conversationId, 'Elsewhere');
+      await answer('deny');
+      await runner.idle();
+      expect(asked()).toBe(3);
+
+      expect(activity().map(([action, summary]) => [action, summary])).toEqual([
+        ['command_rule.added', 'Allowed a command to run without asking; it asks when there are unapplied changes'],
+        ['command.ran', expect.stringMatching(/^Ran a command for @coder: exit code 0/)],
+        ['command.ran', expect.stringMatching(/^Ran a command for @coder without asking \(allowed command\): exit code 0/)],
+        ['command.denied', expect.any(String)],
+        ['command.denied', expect.any(String)]
+      ]);
+      const automatic = new AuditLog(db, events).list({ category: 'commands' }).events.filter((e) => e.actor === 'app');
+      expect(automatic.map((e) => e.action)).toEqual(['command.ran']);
+    });
+
+    it('remembers the choice about unapplied changes, and asks when none was made', async () => {
+      await commander();
+      // Allowed while there were no changes: with changes it still asks.
+      scriptCalls([toolCall('c1', 'run_command', { command: check })]);
+      app.sendUserMessage(conversationId, 'Check');
+      await answer('run', true);
+      await runner.idle();
+      scriptCalls([toolCall('w1', 'write_file', { path: 'a.txt', content: 'x' })], [toolCall('c2', 'run_command', { command: check })]);
+      app.sendUserMessage(conversationId, 'Change and check');
+      await answer('apply-and-run', true);
+      await runner.idle();
+      expect(rules()).toMatchObject([{ command: check, applyChanges: true }]);
+      expect(asked()).toBe(2);
+
+      // Now changes are applied first without asking.
+      scriptCalls([toolCall('w2', 'write_file', { path: 'b.txt', content: 'y' })], [toolCall('c3', 'run_command', { command: check })]);
+      await say('Again');
+      expect(asked()).toBe(2);
+      expect(onDisk('b.txt')).toBe('y');
+      const applied = new AuditLog(db, events).list({ category: 'changes' }).events[0]!;
+      expect(applied).toMatchObject({ actor: 'app', summary: "Applied @coder's changes to 1 file before running an allowed command" });
+      expect(activity().filter(([action]) => action === 'command_rule.changed')).toEqual([
+        ['command_rule.changed', 'Changed an allowed command: it now applies unapplied changes first', expect.stringContaining('$ ')]
+      ]);
+    });
+
+    it('does not allow a denied command, and asks again once the rule is removed', async () => {
+      await commander();
+      scriptCalls([toolCall('c1', 'run_command', { command: check })]);
+      app.sendUserMessage(conversationId, 'Check');
+      await answer('deny', true);
+      await runner.idle();
+      expect(rules()).toEqual([]);
+
+      scriptCalls([toolCall('c2', 'run_command', { command: check })]);
+      app.sendUserMessage(conversationId, 'Check');
+      await answer('run', true);
+      await runner.idle();
+      new CommandRules(db, events).remove(rules()[0]!.id);
+      expect(rules()).toEqual([]);
+      expect(() => new CommandRules(db, events).remove('gone')).toThrow(/already removed/);
+
+      scriptCalls([toolCall('c3', 'run_command', { command: check })]);
+      app.sendUserMessage(conversationId, 'Check');
+      await answer('run');
+      await runner.idle();
+      expect(asked()).toBe(3);
+      expect(activity().map(([action]) => action)).toEqual([
+        'command.denied',
+        'command_rule.added',
+        'command.ran',
+        'command_rule.removed',
+        'command.ran'
+      ]);
+    });
   });
 
   it('stops waiting for approval when the reply is stopped', async () => {

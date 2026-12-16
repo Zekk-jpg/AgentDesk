@@ -277,6 +277,23 @@ export const migrations: readonly Migration[] = [
       CREATE TRIGGER audit_events_no_delete BEFORE DELETE ON audit_events
       BEGIN SELECT RAISE(ABORT, 'The activity log cannot be changed.'); END;
     `
+  },
+  {
+    id: 9,
+    name: 'command_rules',
+    sql: `
+      -- Commands the user allowed to run without asking, per workspace and folder (exact text).
+      CREATE TABLE command_rules (
+        id            TEXT PRIMARY KEY,
+        workspace_id  TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        command       TEXT NOT NULL,
+        cwd           TEXT NOT NULL,
+        -- 1: apply the unapplied changes first, 0: run without them, NULL: ask when there are some.
+        apply_changes INTEGER CHECK (apply_changes IN (0, 1)),
+        created_at    TEXT NOT NULL,
+        UNIQUE (workspace_id, command, cwd)
+      );
+    `
   }
 ];
 

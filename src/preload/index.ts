@@ -62,7 +62,11 @@ const api: AgentDeskApi = {
   },
   commands: {
     live: (conversationId) => invoke(IpcChannel.commandsLive, conversationId),
-    decide: (commandId, decision) => invoke(IpcChannel.commandsDecide, commandId, decision)
+    decide: (commandId, decision, options) => invoke(IpcChannel.commandsDecide, commandId, decision, options ?? {})
+  },
+  commandRules: {
+    list: (workspaceId) => invoke(IpcChannel.commandRulesList, workspaceId),
+    remove: (id) => invoke(IpcChannel.commandRulesRemove, id)
   },
   audit: {
     list: (query) => invoke(IpcChannel.auditList, query)

@@ -45,6 +45,7 @@ locks.
 | `tasks` | Task board: title, status, assignee (agent or user) |
 | `conversation_summaries` | Compacted history for long conversations |
 | `audit_events` | The activity log: notable actions, append-only (see below) |
+| `command_rules` | Commands allowed to run without asking, per workspace and folder |
 
 ## Main-process services
 
@@ -192,7 +193,9 @@ Each phase ends with something that runs, with tests. Done: phases 1 to 6.
 
 - `audit_events` records notable actions, each with who did it (the user, or AgentDesk on
   its own), a one-line summary and an optional detail (a command, a file list):
-  - commands: run (with the result), not allowed, not run because the changes conflicted;
+  - commands: run (with the result; marked automatic when an allowed command ran without
+    asking), not allowed, not run because the changes conflicted; allowed commands added,
+    changed and removed;
   - change sets: applied (by the user, automatically, or before a command; forced or not),
     rejected, reverted;
   - workspaces: added, renamed, approval mode changed, removed;
@@ -206,3 +209,18 @@ Each phase ends with something that runs, with tests. Done: phases 1 to 6.
   workspace. Details are cut at 8,000 characters; command output stays on the reply's step.
 - Shown in a workspace's Activity tab (its entries) and in Settings → Activity (all of them),
   newest first, 100 at a time, filtered by kind.
+
+### After phase 6: allowed commands
+
+- The approval card has "Always allow this exact command here, without asking". Ticked with
+  Run (or Apply changes and run), it adds a rule to `command_rules`: the workspace, the folder
+  and the exact command text. No prefixes or patterns: `npm test && rm -rf x` would get past
+  a prefix rule. Denying never adds a rule.
+- A command matching a rule runs without asking, for any agent in the workspace that can run
+  commands; its card shows "allowed without asking". The rule also keeps what to do with the
+  conversation's unapplied changes: apply them first or run without them, chosen when the rule
+  was added with changes pending. A rule added without pending changes still asks the first
+  time there are some, and learns the answer when "always allow" is ticked then.
+- Rules are listed in the workspace's Workspace tab and removed there; they go with the
+  workspace. Adding, changing and removing a rule and each run by a rule are in the activity
+  log (runs by a rule as automatic).

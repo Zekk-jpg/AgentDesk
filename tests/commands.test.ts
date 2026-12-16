@@ -74,8 +74,8 @@ describe('command service', () => {
   it('accepts one decision only, and only for a waiting command', async () => {
     const asked = commands.ask(request('echo hi'), new AbortController().signal);
     const [live] = commands.live('conv-1');
-    commands.decide(live!.id, 'deny');
-    expect(await asked).toEqual({ id: live!.id, decision: 'deny' });
+    commands.decide(live!.id, 'deny', { remember: true });
+    expect(await asked).toEqual({ id: live!.id, decision: 'deny', remember: false }); // a denial is never remembered
     expect(() => commands.decide(live!.id, 'run')).toThrow(/no longer waiting/);
     expect(() => commands.decide('unknown', 'run')).toThrow(/no longer waiting/);
     expect(commands.live('conv-1')).toEqual([]); // a denied command is gone
@@ -88,6 +88,21 @@ describe('command service', () => {
     commands.discard(first.id);
     expect(commands.live('conv-1')).toEqual([]);
     expect((await approve('echo hi', 'apply-and-run', { unappliedFiles: ['a.txt'] })).decision).toBe('apply-and-run');
+  });
+
+  it('passes on "always allow", and runs commands allowed beforehand without asking', async () => {
+    const asked = commands.ask(request('echo hi'), new AbortController().signal);
+    commands.decide(commands.live('conv-1')[0]!.id, 'run', { remember: true });
+    const answer = await asked;
+    expect(answer).toMatchObject({ decision: 'run', remember: true });
+    commands.discard(answer.id);
+
+    const id = commands.admit(request(node("console.log('allowed')")));
+    expect(() => commands.decide(id, 'run')).toThrow(/no longer waiting/);
+    const result = await commands.execute(id, tmp, new AbortController().signal);
+    expect(result.output).toBe('allowed');
+    const states = events.events.flatMap((e) => (e.type === 'command.changed' && e.command.id === id ? [[e.command.state, e.command.allowedByRule]] : []));
+    expect(states[0]).toEqual(['running', true]); // never shown as waiting
   });
 
   it('stops waiting for a decision when the reply is stopped', async () => {

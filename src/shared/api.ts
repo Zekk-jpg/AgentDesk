@@ -15,6 +15,7 @@ import type {
   ChangeSet,
   ChangeSetDetail,
   CommandDecision,
+  CommandRule,
   Conversation,
   ConversationSummary,
   ImageMime,
@@ -178,7 +179,12 @@ export interface AgentDeskApi {
   commands: {
     /** Commands in a conversation that wait for approval or are running. */
     live(conversationId: string): Promise<LiveCommand[]>;
-    decide(commandId: string, decision: CommandDecision): Promise<void>;
+    /** With `remember`, a `run` or `apply-and-run` also allows this command here from now on. */
+    decide(commandId: string, decision: CommandDecision, options?: { remember?: boolean }): Promise<void>;
+  };
+  commandRules: {
+    list(workspaceId: string): Promise<CommandRule[]>;
+    remove(id: string): Promise<void>;
   };
   audit: {
     /** Activity log entries, newest first. */
@@ -248,6 +254,8 @@ export const IpcChannel = {
   commandsLive: 'commands:live',
   commandsDecide: 'commands:decide',
   auditList: 'audit:list',
+  commandRulesList: 'command-rules:list',
+  commandRulesRemove: 'command-rules:remove',
   tasksList: 'tasks:list',
   tasksCreate: 'tasks:create',
   tasksUpdate: 'tasks:update',

@@ -88,8 +88,11 @@ export class ChangeSetService {
     return this.applyNow(set, options.force ?? false, 'user');
   }
 
-  /** `how`: the user applied it, auto mode did, or the user chose to before a command ran. */
-  private applyNow(set: ChangeSet, force: boolean, how: 'user' | 'auto' | 'command'): ApplyResult {
+  /**
+   * `how`: the user applied it, auto mode did, the user chose to before a command ran, or an
+   * allowed command's rule did.
+   */
+  private applyNow(set: ChangeSet, force: boolean, how: 'user' | 'auto' | 'command' | 'rule'): ApplyResult {
     const id = set.id;
     const sandbox = this.sandboxFor(set.workspaceId);
     const files = this.repository.files(id);
@@ -102,8 +105,8 @@ export class ChangeSetService {
     );
     this.repository.setStatus(id, 'applied');
     this.emit(set.workspaceId, id);
-    const suffix = { user: '', auto: ' automatically', command: ' before running a command' }[how];
-    this.record(set, 'changes.applied', how === 'auto' ? 'app' : 'user', `Applied ${this.whose(set)} to ${plural(files.length, 'file')}${suffix}`, force);
+    const suffix = { user: '', auto: ' automatically', command: ' before running a command', rule: ' before running an allowed command' }[how];
+    this.record(set, 'changes.applied', how === 'auto' || how === 'rule' ? 'app' : 'user', `Applied ${this.whose(set)} to ${plural(files.length, 'file')}${suffix}`, force);
     return { ok: true };
   }
 
@@ -149,8 +152,8 @@ export class ChangeSetService {
    * Applies a pending set for the run that is building it (the user chose to apply the changes
    * before a command runs). Conflicts leave it pending and are returned.
    */
-  applyForRun(id: string): ApplyResult {
-    return this.applyNow(this.requireStatus(id, 'pending', 'Only pending changes can be applied.'), false, 'command');
+  applyForRun(id: string, options: { byRule?: boolean } = {}): ApplyResult {
+    return this.applyNow(this.requireStatus(id, 'pending', 'Only pending changes can be applied.'), false, options.byRule ? 'rule' : 'command');
   }
 
   private whose(set: ChangeSet): string {

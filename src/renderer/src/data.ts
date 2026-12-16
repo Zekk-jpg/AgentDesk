@@ -26,6 +26,7 @@ export const keys = {
   summary: (conversationId: string) => ['summary', conversationId] as const,
   servers: ['local-servers'] as const,
   updates: ['updates'] as const,
+  commandRules: (workspaceId: string) => ['command-rules', workspaceId] as const,
   audit: (workspaceId: string | null, category: AuditCategory | null) => ['audit', workspaceId ?? '*', category ?? '*'] as const
 };
 
@@ -104,6 +105,10 @@ export const useMessages = (conversationId: string) =>
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (page) => (page.hasMore ? page.messages[0]?.id : undefined)
   });
+
+/** Commands allowed to run without asking in a workspace. */
+export const useCommandRules = (workspaceId: string) =>
+  useQuery({ queryKey: keys.commandRules(workspaceId), queryFn: () => api().commandRules.list(workspaceId) });
 
 /** Activity log entries (one workspace's, or all), newest first, a page at a time. */
 export const useAudit = (workspaceId: string | null, category: AuditCategory | null) =>
@@ -192,6 +197,9 @@ function applyEvent(client: QueryClient, event: AppEvent): void {
       break;
     case 'command.ended':
       client.setQueryData<LiveCommand[]>(keys.commands(event.conversationId), (list) => list?.filter((c) => c.id !== event.commandId));
+      break;
+    case 'command_rules.changed':
+      void client.invalidateQueries({ queryKey: keys.commandRules(event.workspaceId) });
       break;
     case 'audit.added':
       void client.invalidateQueries({ queryKey: ['audit'] });

@@ -1,8 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import type { ApprovalMode, Workspace } from '../../shared/domain';
+import type { ApprovalMode, CommandRule, Workspace } from '../../shared/domain';
 import { ActivityLog } from './ActivityLog';
 import { ChangesPanel } from './ChangesPanel';
-import { errorText, useChangeSets, useTasks } from './data';
+import { errorText, useChangeSets, useCommandRules, useTasks } from './data';
 import { TasksPanel } from './TasksPanel';
 
 export type PanelTab = 'workspace' | 'changes' | 'tasks' | 'activity';
@@ -122,11 +122,62 @@ function WorkspaceDetails({ workspace }: { workspace: Workspace }) {
         ))}
       </fieldset>
 
+      <AllowedCommands workspaceId={workspace.id} />
+
       {error && <p className="error small">{error}</p>}
 
       <button className="danger small-btn" onClick={remove}>
         Remove workspace
       </button>
     </div>
+  );
+}
+
+const CHANGES_TEXT = (applyChanges: boolean | null) =>
+  applyChanges === null ? 'Asks when there are unapplied changes' : applyChanges ? 'Applies unapplied changes first' : 'Runs without unapplied changes';
+
+/** Commands allowed to run without asking (added from the approval card). */
+function AllowedCommands({ workspaceId }: { workspaceId: string }) {
+  const rules = useCommandRules(workspaceId);
+  const [error, setError] = useState<string | null>(null);
+
+  const remove = (rule: CommandRule) => {
+    setError(null);
+    window.agentDesk.commandRules.remove(rule.id).catch((err: unknown) => setError(errorText(err)));
+  };
+
+  return (
+    <section aria-labelledby="allowed-commands">
+      <h3 className="field-label" id="allowed-commands">
+        Allowed commands
+      </h3>
+      {rules.isError && <p className="error small">{errorText(rules.error)}</p>}
+      {rules.data?.length === 0 && (
+        <p className="muted small">None. Every command an agent wants to run waits for your approval; you can allow one from there.</p>
+      )}
+      {rules.data && rules.data.length > 0 && (
+        <ul className="rule-list">
+          {rules.data.map((rule) => (
+            <li key={rule.id} className="rule">
+              <pre className="command-line">{rule.command}</pre>
+              <div className="rule-meta small muted">
+                <span>
+                  {rule.cwd ? (
+                    <>
+                      In <span className="mono">{rule.cwd}</span> ·{' '}
+                    </>
+                  ) : null}
+                  {CHANGES_TEXT(rule.applyChanges)}
+                </span>
+                <button className="secondary small-btn" onClick={() => remove(rule)} aria-label={`Remove the allowed command ${rule.command}`}>
+                  Remove
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {error && <p className="error small">{error}</p>}
+    </section>
   );
 }

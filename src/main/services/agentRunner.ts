@@ -25,7 +25,8 @@ import { PathError } from '../workspace/sandbox';
 import { parseMentions } from './agentService';
 import { AuditLog } from './auditLog';
 import type { ChangeSetService } from './changeSetService';
-import { clipMiddle, CommandService, type CommandResult } from './commandService';
+import { CommandRules } from './commandRules';
+import { clipMiddle, CommandService, type CommandAnswer, type CommandResult } from './commandService';
 import { planContext, SUMMARY_SYSTEM, summaryInput, toTranscript, type ContextLimits } from './contextBuilder';
 import { UserError } from './errors';
 import type { EventSink } from './events';
@@ -117,6 +118,7 @@ export class AgentRunner {
   private readonly limits: ContextLimits;
   readonly commands: CommandService;
   private readonly audit: AuditLog;
+  private readonly rules: CommandRules;
   private closed = false;
 
   constructor(
@@ -141,6 +143,7 @@ export class AgentRunner {
     this.limits = { messages: options.contextMessages ?? 50, chars: options.contextChars ?? 60_000 };
     this.commands = options.commands ?? new CommandService(events);
     this.audit = new AuditLog(db, events);
+    this.rules = new CommandRules(db, events);
   }
 
   /** Call once at startup: fails runs a previous session left unfinished. */
@@ -502,24 +505,33 @@ export class AgentRunner {
     if (!view.sandbox.isDirectory(cwd)) throw new PathError(`"${cwd || '.'}" is not a folder in the project.`);
     const absoluteCwd = view.sandbox.resolve(cwd);
     const unapplied = view.changes().map((c) => c.path);
-    const { id, decision } = await this.commands.ask(
-      {
-        runId: run.runId,
-        conversationId: run.conversation.id,
-        agentName: run.agent.name,
-        command: input.command,
-        cwd,
-        unappliedFiles: unapplied,
-        timeoutSeconds: input.timeoutSeconds
-      },
-      run.signal
-    );
+    const workspaceId = run.conversation.workspaceId;
+    const request = {
+      runId: run.runId,
+      conversationId: run.conversation.id,
+      agentName: run.agent.name,
+      command: input.command,
+      cwd,
+      unappliedFiles: unapplied,
+      timeoutSeconds: input.timeoutSeconds
+    };
+    // A command the user allowed here runs without asking, unless there are unapplied changes and
+    // the user hasn't said what to do with them.
+    const rule = this.rules.find(workspaceId, input.command, cwd);
+    const byRule = rule !== null && (unapplied.length === 0 || rule.applyChanges !== null);
+    const answer: CommandAnswer = byRule
+      ? { id: this.commands.admit({ ...request }), decision: unapplied.length && rule.applyChanges ? 'apply-and-run' : 'run', remember: false }
+      : await this.commands.ask(request, run.signal);
+    const { id, decision } = answer;
+    if (answer.remember) {
+      this.rules.allow({ workspaceId, command: input.command, cwd, applyChanges: unapplied.length ? decision === 'apply-and-run' : null });
+    }
     const log = (action: string, summary: string, extra = '') =>
       this.audit.record({
-        workspaceId: run.conversation.workspaceId,
+        workspaceId,
         category: 'commands',
         action,
-        actor: 'user',
+        actor: byRule ? 'app' : 'user',
         summary,
         detail: `$ ${input.command}${cwd ? `\n(in ${cwd})` : ''}${extra}`
       });
@@ -535,7 +547,7 @@ export class AgentRunner {
     if (decision === 'apply-and-run' && unapplied.length) {
       let applied: ApplyResult;
       try {
-        applied = this.applyRunChanges(run, view);
+        applied = this.applyRunChanges(run, view, byRule);
       } catch (error) {
         this.commands.discard(id);
         throw error;
@@ -558,12 +570,12 @@ export class AgentRunner {
     // The command may have changed files: read unchanged ones from disk again.
     run.view().forgetUnchanged();
     const outcome = describeCommand(input.command, cwd, input.timeoutSeconds, result, note);
-    log('command.ran', `Ran a command for @${run.agent.name}: ${outcome.summary}`);
+    log('command.ran', `Ran a command for @${run.agent.name}${byRule ? ' without asking (allowed command)' : ''}: ${outcome.summary}`);
     return outcome;
   }
 
   /** Saves the run's changes so far as the pending set and applies it; the run then starts a fresh view. */
-  private applyRunChanges(run: CommandRun, view: FileView): ApplyResult {
+  private applyRunChanges(run: CommandRun, view: FileView, byRule: boolean): ApplyResult {
     const setId = this.changeSets.saveRunChanges({
       workspaceId: run.conversation.workspaceId,
       conversationId: run.conversation.id,
@@ -572,7 +584,7 @@ export class AgentRunner {
       files: view.changes()
     });
     if (!setId) return { ok: true };
-    const result = this.changeSets.applyForRun(setId);
+    const result = this.changeSets.applyForRun(setId, { byRule });
     if (result.ok) {
       run.appliedSets.push(setId);
       run.setView(new FileView(view.sandbox));

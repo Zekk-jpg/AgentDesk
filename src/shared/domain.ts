@@ -219,6 +219,26 @@ export interface LiveCommand {
   /** How long it may run before it is stopped. */
   timeoutSeconds: number;
   startedAt: string | null;
+  /** It runs without asking because the user allowed this command in the workspace. */
+  allowedByRule: boolean;
+}
+
+/**
+ * A command the user allowed to run without asking, in one workspace and folder. It matches
+ * only the exact same command text.
+ */
+export interface CommandRule {
+  id: string;
+  workspaceId: string;
+  command: string;
+  /** Folder, relative to the project root ('' for the root). */
+  cwd: string;
+  /**
+   * What to do with the conversation's unapplied changes: apply them first (true), run without
+   * them (false), or ask each time there are some (null).
+   */
+  applyChanges: boolean | null;
+  createdAt: string;
 }
 
 /**
@@ -299,4 +319,5 @@ export type AppEvent =
   | { type: 'update.changed'; status: UpdateStatus }
   | { type: 'providers.changed' }
   | { type: 'agents.changed' }
-  | { type: 'audit.added'; event: AuditEvent };
+  | { type: 'audit.added'; event: AuditEvent }
+  | { type: 'command_rules.changed'; workspaceId: string };

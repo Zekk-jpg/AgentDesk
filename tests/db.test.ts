@@ -18,6 +18,7 @@ describe('migrations', () => {
       'attachments',
       'audit_events',
       'change_sets',
+      'command_rules',
       'conversation_agents',
       'conversation_summaries',
       'conversations',

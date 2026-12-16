@@ -25,6 +25,13 @@ export interface CommandRequest {
   timeoutSeconds: number;
 }
 
+export interface CommandAnswer {
+  id: string;
+  decision: CommandDecision;
+  /** The user also allowed this command from now on (only with `run` / `apply-and-run`). */
+  remember: boolean;
+}
+
 export interface CommandResult {
   /** Null when the command was stopped or could not start. */
   exitCode: number | null;
@@ -41,7 +48,7 @@ export interface CommandResult {
 interface Entry {
   info: LiveCommand;
   /** Set while the user can still decide. */
-  resolve: ((decision: CommandDecision) => void) | null;
+  resolve: ((decision: CommandDecision, remember: boolean) => void) | null;
   child: ChildProcess | null;
 }
 
@@ -157,11 +164,11 @@ export class CommandService {
    * Asks the user about a command and waits for the answer. Rejects if `signal` aborts first
    * (the reply was stopped). After `run` or `apply-and-run`, call `execute` or `discard`.
    */
-  ask(request: CommandRequest, signal: AbortSignal): Promise<{ id: string; decision: CommandDecision }> {
+  ask(request: CommandRequest, signal: AbortSignal): Promise<CommandAnswer> {
     signal.throwIfAborted();
     const id = newId();
     const entry: Entry = {
-      info: { id, ...request, state: 'awaiting-approval', output: '', startedAt: null },
+      info: { id, ...request, state: 'awaiting-approval', output: '', startedAt: null, allowedByRule: false },
       resolve: null,
       child: null
     };
@@ -172,11 +179,11 @@ export class CommandService {
         this.end(id);
         reject(signal.reason);
       };
-      entry.resolve = (decision) => {
+      entry.resolve = (decision, remember) => {
         entry.resolve = null;
         signal.removeEventListener('abort', onAbort);
         if (decision === 'deny') this.end(id);
-        resolve({ id, decision });
+        resolve({ id, decision, remember: remember && decision !== 'deny' });
       };
       signal.addEventListener('abort', onAbort, { once: true });
       this.changed(entry);
@@ -184,10 +191,21 @@ export class CommandService {
   }
 
   /** The user's answer. Only a command that is still waiting can be decided, and only once. */
-  decide(id: string, decision: CommandDecision): void {
+  decide(id: string, decision: CommandDecision, options: { remember?: boolean } = {}): void {
     const entry = this.entries.get(id);
     if (!entry?.resolve) throw new UserError('This command is no longer waiting for approval.');
-    entry.resolve(decision === 'apply-and-run' && entry.info.unappliedFiles.length === 0 ? 'run' : decision);
+    entry.resolve(decision === 'apply-and-run' && entry.info.unappliedFiles.length === 0 ? 'run' : decision, options.remember ?? false);
+  }
+
+  /** Takes a command the user allowed beforehand (a rule): it is approved without asking. Call `execute` or `discard` next. */
+  admit(request: CommandRequest): string {
+    const id = newId();
+    this.entries.set(id, {
+      info: { id, ...request, state: 'awaiting-approval', output: '', startedAt: null, allowedByRule: true },
+      resolve: null,
+      child: null
+    });
+    return id;
   }
 
   /** Forgets an approved command that won't run after all. */

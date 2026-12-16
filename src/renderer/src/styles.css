@@ -1432,3 +1432,31 @@ label.check {
   overflow: auto;
   user-select: text;
 }
+
+/* ---- allowed commands ---- */
+
+.command-card .remember {
+  margin-top: 6px;
+}
+
+.rule-list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+}
+
+.rule {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.rule:last-child {
+  border-bottom: none;
+}
+
+.rule-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
