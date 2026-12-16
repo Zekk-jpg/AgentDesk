@@ -11,7 +11,7 @@ directly, with snapshots for undo, file locks, local vLLM servers) and **AIChatA
 | Users | Single local user, no login. Team use would need a server later. |
 | Agent edits | Change sets (below). Default mode **approval**; a workspace can switch to **auto**. |
 | Hierarchy | No organizations/departments in v1: workspaces contain conversations. |
-| Running commands | Not before phase 3 is done; then every command needs the user's approval. |
+| Running commands | Only agents allowed to, and every command needs the user's approval (done after phase 6, see below). |
 
 ## Core idea: change sets
 
@@ -71,7 +71,8 @@ change-set updates). Every IPC input is validated with zod in the main process.
 - Read: `list_files`, `read_file`, `search_files`
 - Write (into the overlay): `write_file` (creates folders as needed), `edit_file`, `delete_file`
 - Tasks: `list_tasks`, `create_task`, `update_task`
-- Later: `run_command`, with per-command approval
+- Commands: `run_command`, only for agents that may change files and are allowed to run
+  commands; every command waits for the user's approval
 
 ## UI
 
@@ -165,3 +166,24 @@ Each phase ends with something that runs, with tests. Done: phases 1 to 6.
      installer, `latest.yml` and the blockmap are recomputed. Open: whether Smart App Control
      also needs the uninstaller and Electron's DLLs signed; to be tested with the first
      test-signed build.
+
+### After phase 6: running commands
+
+- An agent gets `run_command` only when it may read and change files and its "Can ask to run
+  commands" setting is on (off by default).
+- Every command waits in the chat for the user's decision; nothing runs without it. The card
+  shows the whole command and its folder (inside the workspace). Stop while it waits ends the
+  reply.
+- Commands run on the real disk, so they don't see the run's unapplied changes. When there are
+  some, the card offers **Apply changes and run** (the changes so far become a change set,
+  which is applied first; a conflict cancels the command), **Run without them** and
+  **Don't run**. Changes made after an applied set form a new change set; the reply links the
+  one still waiting for review.
+- After a command, the run forgets what it read of files it hasn't changed, so it reads files
+  the command changed again. Changes a command makes itself are outside the change review.
+- Shell: `cmd.exe` on Windows, `/bin/sh` elsewhere; no input; npm/AgentDesk variables removed
+  and colours turned off. Time limit 300 s by default (the agent may ask for up to 30 min);
+  at the limit, on Stop and when the app quits, the command and its child processes are
+  killed.
+- Output streams into the card. The last 200,000 characters (with the first part) are kept on
+  the step; the model gets up to 20,000, cut in the middle.

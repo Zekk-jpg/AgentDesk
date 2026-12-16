@@ -2,15 +2,23 @@ import { z } from 'zod';
 import type { Task, ToolAccess } from '../../shared/domain';
 import type { ToolSpec } from '../providers';
 import { UserError } from '../services/errors';
+import { shellName } from '../services/processes';
 import type { AgentTaskAccess } from '../services/taskService';
 import type { FileView } from '../workspace/fileView';
 import { PathError } from '../workspace/sandbox';
+
+/** Runs shell commands for an agent, after the user approves each one. */
+export interface CommandAccess {
+  run(input: { command: string; cwd: string; timeoutSeconds: number }): Promise<ToolOutcome>;
+}
 
 /** What a tool works on. */
 export interface ToolContext {
   view: FileView;
   /** The workspace task board; absent where tasks aren't available. */
   tasks?: AgentTaskAccess;
+  /** Absent for agents that may not run commands. */
+  commands?: CommandAccess;
 }
 
 /** A tool's answer to the model. `summary` is a one-liner for the UI. */
@@ -18,17 +26,22 @@ export interface ToolOutcome {
   ok: boolean;
   content: string;
   summary: string;
+  /** Longer text kept for the user (a command's output). */
+  output?: string;
 }
 
 interface ToolDef<S extends z.ZodType> {
   name: string;
   description: string;
   schema: S;
-  /** files-read and tasks come with read access; files-write needs write access. */
-  group: 'files-read' | 'files-write' | 'tasks';
+  /**
+   * files-read and tasks come with read access; files-write needs write access; commands need
+   * write access and the agent's permission to run commands.
+   */
+  group: 'files-read' | 'files-write' | 'tasks' | 'commands';
   /** What the call is about, for the UI ("src/app.ts", "\"TODO\" in src"). */
   target(input: z.infer<S>): string;
-  run(ctx: ToolContext, input: z.infer<S>): ToolOutcome;
+  run(ctx: ToolContext, input: z.infer<S>): ToolOutcome | Promise<ToolOutcome>;
 }
 
 const define = <S extends z.ZodType>(def: ToolDef<S>) => def;
@@ -252,13 +265,47 @@ const updateTask = define({
   }
 });
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const ALL: ToolDef<any>[] = [listFiles, readFile, searchFiles, writeFile, editFile, deleteFile, listTasks, createTask, updateTask];
+export const MAX_COMMAND_SECONDS = 1800;
+const DEFAULT_COMMAND_SECONDS = 300;
 
-/** Tools by access level: none gets no tools (plain chat), read can't change files. */
-export function toolsFor(access: ToolAccess): ToolDef<z.ZodType>[] {
+const runCommand = define({
+  name: 'run_command',
+  description: [
+    `Run a shell command (${shellName()}) in the project, e.g. to build, test or inspect it. The user must approve each command before it runs.`,
+    'It runs on the files on disk: your unapplied file changes are included only if the user applies them first.',
+    'It has no input (stdin is closed), so use non-interactive options; it is stopped after timeout_seconds.',
+    'Returns the exit code and what it printed.'
+  ].join(' '),
+  schema: z.object({
+    command: z.string().min(1).max(4000).describe('The command line, e.g. "npm test".'),
+    cwd: path.default('.').describe('Folder to run it in; "." for the project root.'),
+    timeout_seconds: z.number().int().min(1).max(MAX_COMMAND_SECONDS).default(DEFAULT_COMMAND_SECONDS)
+  }),
+  group: 'commands',
+  target: (i) => {
+    const line = i.command.replace(/\s+/g, ' ').trim();
+    const shown = line.length > 200 ? `${line.slice(0, 200)}…` : line;
+    return i.cwd && i.cwd !== '.' ? `${shown} (in ${i.cwd})` : shown;
+  },
+  run(ctx, input) {
+    if (!ctx.commands) throw new UserError('You are not allowed to run commands.');
+    return ctx.commands.run({ command: input.command, cwd: input.cwd, timeoutSeconds: input.timeout_seconds });
+  }
+});
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const ALL: ToolDef<any>[] = [listFiles, readFile, searchFiles, writeFile, editFile, deleteFile, runCommand, listTasks, createTask, updateTask];
+
+/**
+ * Tools by access level: none gets no tools (plain chat), read can't change files. Commands
+ * come only with write access (they can change files) and the agent's permission.
+ */
+export function toolsFor(access: ToolAccess, options: { commands?: boolean } = {}): ToolDef<z.ZodType>[] {
   if (access === 'none') return [];
-  return ALL.filter((t) => access === 'write' || t.group !== 'files-write');
+  return ALL.filter((t) => {
+    if (t.group === 'commands') return access === 'write' && options.commands === true;
+    return access === 'write' || t.group !== 'files-write';
+  });
 }
 
 export function toolSpecs(tools: ToolDef<z.ZodType>[]): ToolSpec[] {
@@ -271,8 +318,14 @@ export function toolSpecs(tools: ToolDef<z.ZodType>[]): ToolSpec[] {
 export interface PreparedCall {
   name: string;
   target: string;
-  /** Runs the call; never throws. */
-  run(): ToolOutcome;
+  /** Runs the call; never throws (an async tool's promise never rejects). */
+  run(): ToolOutcome | Promise<ToolOutcome>;
+}
+
+function failure(error: unknown): ToolOutcome {
+  if (error instanceof PathError || error instanceof UserError) return { ok: false, content: error.message, summary: error.message };
+  const message = error instanceof Error ? error.message : String(error);
+  return { ok: false, content: `The tool failed: ${message}`, summary: message };
 }
 
 /** Validates a call's input. Problems become error results the model can correct. */
@@ -301,11 +354,10 @@ export function prepareCall(tools: ToolDef<z.ZodType>[], ctx: ToolContext, name:
     target,
     run() {
       try {
-        return tool.run(ctx, parsed.data);
+        const outcome = tool.run(ctx, parsed.data);
+        return outcome instanceof Promise ? outcome.catch(failure) : outcome;
       } catch (error) {
-        if (error instanceof PathError || error instanceof UserError) return { ok: false, content: error.message, summary: error.message };
-        const message = error instanceof Error ? error.message : String(error);
-        return { ok: false, content: `The tool failed: ${message}`, summary: message };
+        return failure(error);
       }
     }
   };

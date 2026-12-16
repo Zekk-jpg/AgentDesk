@@ -11,6 +11,7 @@ interface ToolCallRow {
   status: ToolStep['status'];
   detail: string | null;
   duration_ms: number | null;
+  output: string | null;
 }
 
 const toStep = (row: ToolCallRow): ToolStep => ({
@@ -21,7 +22,8 @@ const toStep = (row: ToolCallRow): ToolStep => ({
   target: row.target,
   status: row.status,
   detail: row.detail,
-  durationMs: row.duration_ms
+  durationMs: row.duration_ms,
+  output: row.output
 });
 
 export class ToolCallRepository {
@@ -42,15 +44,16 @@ export class ToolCallRepository {
          VALUES (?, ?, ?, ?, ?, ?, 'running', ?)`
       )
       .run(id, input.runId, input.iteration, input.name, input.target, safeJson(input.input), nowIso());
-    return { id, runId: input.runId, iteration: input.iteration, name: input.name, target: input.target, status: 'running', detail: null, durationMs: null };
+    return { id, runId: input.runId, iteration: input.iteration, name: input.name, target: input.target, status: 'running', detail: null, durationMs: null, output: null };
   }
 
-  finish(step: ToolStep, outcome: { ok: boolean; detail: string | null; durationMs: number }): ToolStep {
+  finish(step: ToolStep, outcome: { ok: boolean; detail: string | null; durationMs: number; output?: string | null }): ToolStep {
     const status = outcome.ok ? 'ok' : 'error';
+    const output = outcome.output ?? null;
     this.db
-      .prepare('UPDATE tool_calls SET status = ?, detail = ?, duration_ms = ? WHERE id = ?')
-      .run(status, outcome.detail, outcome.durationMs, step.id);
-    return { ...step, status, detail: outcome.detail, durationMs: outcome.durationMs };
+      .prepare('UPDATE tool_calls SET status = ?, detail = ?, duration_ms = ?, output = ? WHERE id = ?')
+      .run(status, outcome.detail, outcome.durationMs, output, step.id);
+    return { ...step, status, detail: outcome.detail, durationMs: outcome.durationMs, output };
   }
 }
 

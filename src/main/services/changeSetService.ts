@@ -137,6 +137,14 @@ export class ChangeSetService {
     return result;
   }
 
+  /**
+   * Applies a pending set for the run that is building it (the user chose to apply the changes
+   * before a command runs). Conflicts leave it pending and are returned.
+   */
+  applyForRun(id: string): ApplyResult {
+    return this.applyNow(this.requireStatus(id, 'pending', 'Only pending changes can be applied.'), false);
+  }
+
   private requireStatus(id: string, status: ChangeSet['status'], message: string): ChangeSet {
     const set = this.repository.get(id);
     if (!set) throw new UserError('Change set not found.');

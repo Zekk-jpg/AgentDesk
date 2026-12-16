@@ -7,7 +7,7 @@ import {
   type QueryClient
 } from '@tanstack/react-query';
 import type { MessagePage } from '../../shared/api';
-import type { Agent, AppEvent, Conversation, LocalServerStatus, Message, ToolStep, Workspace } from '../../shared/domain';
+import type { Agent, AppEvent, Conversation, LiveCommand, LocalServerStatus, Message, ToolStep, Workspace } from '../../shared/domain';
 
 const api = () => window.agentDesk;
 
@@ -21,6 +21,7 @@ export const keys = {
   changeSets: (workspaceId: string) => ['change-sets', workspaceId] as const,
   changeSet: (id: string) => ['change-set', id] as const,
   steps: (runId: string) => ['steps', runId] as const,
+  commands: (conversationId: string) => ['commands', conversationId] as const,
   tasks: (workspaceId: string) => ['tasks', workspaceId] as const,
   summary: (conversationId: string) => ['summary', conversationId] as const,
   servers: ['local-servers'] as const,
@@ -57,6 +58,10 @@ export const useChangeSet = (id: string | null) =>
 /** The tool calls of one reply; kept current by run.step events. */
 export const useRunSteps = (runId: string | null) =>
   useQuery({ queryKey: keys.steps(runId ?? ''), queryFn: () => api().runs.steps(runId!), enabled: runId !== null });
+
+/** Commands in a conversation waiting for approval or running; kept current by command events. */
+export const useLiveCommands = (conversationId: string) =>
+  useQuery({ queryKey: keys.commands(conversationId), queryFn: () => api().commands.live(conversationId) });
 
 export const useTasks = (workspaceId: string) =>
   useQuery({ queryKey: keys.tasks(workspaceId), queryFn: () => api().tasks.list(workspaceId) });
@@ -161,6 +166,16 @@ function applyEvent(client: QueryClient, event: AppEvent): void {
           ? list.map((s) => (s.id === event.step.id ? event.step : s))
           : [...list, event.step]
       );
+      break;
+    case 'command.changed':
+      client.setQueryData<LiveCommand[]>(keys.commands(event.command.conversationId), (list = []) =>
+        list.some((c) => c.id === event.command.id)
+          ? list.map((c) => (c.id === event.command.id ? event.command : c))
+          : [...list, event.command]
+      );
+      break;
+    case 'command.ended':
+      client.setQueryData<LiveCommand[]>(keys.commands(event.conversationId), (list) => list?.filter((c) => c.id !== event.commandId));
       break;
     case 'change_set.changed':
       void client.invalidateQueries({ queryKey: keys.changeSets(event.workspaceId) });

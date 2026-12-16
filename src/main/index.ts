@@ -11,6 +11,7 @@ import { AgentRunner } from './services/agentRunner';
 import { AgentService } from './services/agentService';
 import { AppServices } from './services/appServices';
 import { ChangeSetService } from './services/changeSetService';
+import { CommandService } from './services/commandService';
 import { LocalServerManager } from './services/localServers';
 import { ProviderService } from './services/providerService';
 import { TaskService } from './services/taskService';
@@ -92,6 +93,7 @@ function createMainWindow(): BrowserWindow {
 let db: Db | undefined;
 let runner: AgentRunner | undefined;
 let localServers: LocalServerManager | undefined;
+let commands: CommandService | undefined;
 let updates: UpdateService | undefined;
 
 /** Why this copy can't update itself, or null if it can. */
@@ -138,7 +140,8 @@ if (!app.requestSingleInstanceLock()) {
     const agents = new AgentService(db, broadcast);
     const changeSets = new ChangeSetService(db, broadcast);
     const tasks = new TaskService(db, broadcast);
-    const agentRunner = new AgentRunner(db, broadcast, providers, changeSets, tasks);
+    commands = new CommandService(broadcast);
+    const agentRunner = new AgentRunner(db, broadcast, providers, changeSets, tasks, { commands });
     runner = agentRunner;
     agentRunner.recoverInterrupted();
     const services = new AppServices(db, broadcast, {
@@ -150,7 +153,7 @@ if (!app.requestSingleInstanceLock()) {
       unsupportedReason: updateUnsupportedReason()
     });
     updates.start();
-    registerIpc({ dataDir, services, providers, agents, runner: agentRunner, changeSets, tasks, updates, isTrustedUrl });
+    registerIpc({ dataDir, services, providers, agents, runner: agentRunner, changeSets, commands, tasks, updates, isTrustedUrl });
     providers.importLegacyKeys().catch((error: unknown) => console.error('[providers] importing saved keys failed:', error));
 
     createMainWindow();
@@ -169,6 +172,8 @@ if (!app.requestSingleInstanceLock()) {
     // Replies still streaming are marked interrupted at the next start.
     updates?.stop();
     runner?.shutdown();
+    // Commands agents started stop with the app.
+    commands?.shutdown();
     // Model servers AgentDesk started go with it; ones the user started keep running.
     localServers?.stopAll();
     db?.close();

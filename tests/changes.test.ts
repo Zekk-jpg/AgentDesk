@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { parseTextualToolCall, prepareCall, toolSpecs, toolsFor } from '../src/main/agent/tools';
+import { parseTextualToolCall, prepareCall, toolSpecs, toolsFor, type ToolOutcome } from '../src/main/agent/tools';
 import { migrate } from '../src/main/db/migrations';
 import { openSqlite, type Db } from '../src/main/db/sqlite';
 import { AppServices } from '../src/main/services/appServices';
@@ -39,9 +39,11 @@ function write(rel: string, content: string) {
 const read = (rel: string) => fs.readFileSync(path.join(root, rel), 'utf8');
 const exists = (rel: string) => fs.existsSync(path.join(root, rel));
 
-/** Runs a tool against a view, as the agent loop does. */
-function call(view: FileView, name: string, input: unknown) {
-  return prepareCall(toolsFor('write'), { view }, name, input).run();
+/** Runs a (synchronous) file tool against a view, as the agent loop does. */
+function call(view: FileView, name: string, input: unknown): ToolOutcome {
+  const outcome = prepareCall(toolsFor('write'), { view }, name, input).run();
+  if (outcome instanceof Promise) throw new Error(`${name} is not synchronous`);
+  return outcome;
 }
 
 describe('sandbox', () => {

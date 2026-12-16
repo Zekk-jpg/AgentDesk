@@ -39,6 +39,7 @@ export function AgentsSettings() {
                 <span className="muted small">
                   {providerName(agent.providerId) ?? <span className="error">no provider</span>} · {agent.model} ·{' '}
                   {ACCESS_LABEL[agent.toolAccess].toLowerCase()}
+                  {agent.canRunCommands && agent.toolAccess === 'write' && ', commands'}
                 </span>
                 <div className="item-actions">
                   <button className="secondary small-btn" onClick={() => setEditing(agent)}>
@@ -98,6 +99,7 @@ function AgentForm({ agent, providers, onDone }: { agent?: Agent; providers: Pro
       providerId: provider?.id ?? null,
       model: agent?.model ?? (provider ? (DEFAULT_MODEL[provider.kind] ?? '') : ''),
       toolAccess: agent?.toolAccess ?? 'write',
+      canRunCommands: agent?.canRunCommands ?? false,
       maxSteps: agent?.maxSteps ?? 25
     };
   });
@@ -196,6 +198,22 @@ function AgentForm({ agent, providers, onDone }: { agent?: Agent; providers: Pro
           </select>
           <span className="muted small">Changes wait for your approval unless the workspace applies them automatically.</span>
         </label>
+        <div className="field">
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={form.canRunCommands === true && form.toolAccess === 'write'}
+              disabled={form.toolAccess !== 'write'}
+              onChange={(e) => set('canRunCommands', e.target.checked)}
+            />
+            Can ask to run commands
+          </label>
+          <span className="muted small">
+            {form.toolAccess === 'write'
+              ? 'Shell commands such as builds and tests. Each one waits for your approval before it runs.'
+              : 'Needs the "Read and change files" tools.'}
+          </span>
+        </div>
         <label>
           Max steps per reply
           <input

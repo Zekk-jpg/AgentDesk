@@ -12,9 +12,11 @@ import type {
   ApprovalMode,
   ChangeSet,
   ChangeSetDetail,
+  CommandDecision,
   Conversation,
   ConversationSummary,
   ImageMime,
+  LiveCommand,
   LocalServerStatus,
   Message,
   Provider,
@@ -64,6 +66,7 @@ export interface AgentInput {
   providerId: string | null;
   model: string;
   toolAccess?: ToolAccess;
+  canRunCommands?: boolean;
   maxSteps?: number;
 }
 
@@ -155,6 +158,12 @@ export interface AgentDeskApi {
     /** The tool calls a reply made, in order. */
     steps(runId: string): Promise<ToolStep[]>;
   };
+  /** Shell commands agents ask to run. Nothing runs until the user approves it here. */
+  commands: {
+    /** Commands in a conversation that wait for approval or are running. */
+    live(conversationId: string): Promise<LiveCommand[]>;
+    decide(commandId: string, decision: CommandDecision): Promise<void>;
+  };
   /**
    * Agents' file changes. Pending sets are not on disk yet; applying checks that the files
    * are still as the agent saw them, and returns conflicts instead of overwriting.
@@ -216,6 +225,8 @@ export const IpcChannel = {
   runsCancel: 'runs:cancel',
   runsSteps: 'runs:steps',
   runsCancelConversation: 'runs:cancel-conversation',
+  commandsLive: 'commands:live',
+  commandsDecide: 'commands:decide',
   tasksList: 'tasks:list',
   tasksCreate: 'tasks:create',
   tasksUpdate: 'tasks:update',

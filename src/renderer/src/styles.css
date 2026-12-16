@@ -569,6 +569,18 @@ button:disabled {
   color: var(--muted);
 }
 
+/* A form cell holding a checkbox with a note under it. */
+.sub-form .field {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+}
+
+.sub-form .field label.check {
+  color: var(--text);
+}
+
 .sub-form input,
 .sub-form select,
 .sub-form textarea {
@@ -766,6 +778,71 @@ code {
 .step-error .step-icon,
 .step-error .step-detail {
   color: var(--error);
+}
+
+/* ---- commands agents ask to run ---- */
+
+.command-card {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.command-card.asking {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--border));
+  background: color-mix(in srgb, var(--accent) 6%, var(--panel));
+}
+
+.command-card p {
+  margin: 4px 0;
+}
+
+.command-line,
+.command-output {
+  font-family: ui-monospace, 'Cascadia Code', Menlo, Consolas, monospace;
+  font-size: 12px;
+  margin: 4px 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.command-line {
+  background: color-mix(in srgb, var(--muted) 15%, transparent);
+  max-height: 160px;
+  overflow: auto;
+}
+
+.command-output {
+  background: color-mix(in srgb, var(--text) 6%, var(--panel));
+  max-height: 280px;
+  overflow: auto;
+}
+
+.command-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.step-output {
+  white-space: normal;
+  margin: 2px 0 4px 16px;
+}
+
+.step-output summary {
+  cursor: pointer;
+  width: fit-content;
+}
+
+.attention {
+  color: var(--accent);
+  font-weight: 600;
 }
 
 .activity {

@@ -54,6 +54,8 @@ export interface Agent {
   providerId: string | null;
   model: string;
   toolAccess: ToolAccess;
+  /** Whether it may ask to run shell commands (needs write access; each command needs approval). */
+  canRunCommands: boolean;
   /** Model calls per reply before the agent must wrap up. */
   maxSteps: number;
   createdAt: string;
@@ -166,6 +168,35 @@ export interface ToolStep {
   /** Error message, or a one-line summary of the result. */
   detail: string | null;
   durationMs: number | null;
+  /** What a command printed (run_command steps only). */
+  output: string | null;
+}
+
+/**
+ * What the user decides about a command an agent wants to run:
+ * - `run`: run it on the files as they are on disk;
+ * - `apply-and-run`: first apply the conversation's unapplied file changes, then run it;
+ * - `deny`: don't run it (the agent is told).
+ */
+export type CommandDecision = 'run' | 'apply-and-run' | 'deny';
+
+/** A command an agent asked to run that is waiting for approval or still running. */
+export interface LiveCommand {
+  id: string;
+  runId: string;
+  conversationId: string;
+  agentName: string;
+  command: string;
+  /** Folder it runs in, relative to the project root ('' for the root). */
+  cwd: string;
+  /** Files with unapplied changes in the conversation; the command can't see these unless they are applied first. */
+  unappliedFiles: string[];
+  state: 'awaiting-approval' | 'running';
+  /** The end of what it has printed so far. */
+  output: string;
+  /** How long it may run before it is stopped. */
+  timeoutSeconds: number;
+  startedAt: string | null;
 }
 
 /**
@@ -235,6 +266,10 @@ export type AppEvent =
   /** Sent while a reply streams (with the full text so far) and when it finishes. */
   | { type: 'message.updated'; message: Message }
   | { type: 'run.step'; conversationId: string; step: ToolStep }
+  /** A command waits for approval, started, or printed more. */
+  | { type: 'command.changed'; command: LiveCommand }
+  /** A command was denied, finished or stopped (its step carries the result). */
+  | { type: 'command.ended'; conversationId: string; commandId: string }
   | { type: 'change_set.changed'; workspaceId: string; changeSetId: string }
   | { type: 'tasks.changed'; workspaceId: string }
   | { type: 'summary.changed'; conversationId: string }

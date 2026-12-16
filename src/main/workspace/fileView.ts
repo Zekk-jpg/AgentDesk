@@ -167,6 +167,14 @@ export class FileView {
     }
   }
 
+  /**
+   * Forgets what unchanged files looked like, so they are read from disk again (a command may
+   * have changed them). Files this run changed keep their original state, to detect conflicts.
+   */
+  forgetUnchanged(): void {
+    for (const path of [...this.bases.keys()]) if (!this.overlay.has(path)) this.bases.delete(path);
+  }
+
   /** The run's net changes (files changed back to their original text are left out). */
   changes(): FileChangeRecord[] {
     const out: FileChangeRecord[] = [];

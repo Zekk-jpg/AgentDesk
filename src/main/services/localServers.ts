@@ -1,7 +1,8 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import type { LocalServerState, LocalServerStatus } from '../../shared/domain';
 import { ProviderError } from '../providers';
 import type { EventSink } from './events';
+import { killTree, shellSpawn } from './processes';
 
 /** What the manager needs to know about a provider. */
 export interface ServerTarget {
@@ -48,27 +49,13 @@ async function httpProbe(baseUrl: string, signal: AbortSignal): Promise<boolean>
   }
 }
 
-function shellSpawn(command: string): ChildProcess {
-  return spawn(command, {
-    shell: true,
-    windowsHide: true,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    // Its own process group on macOS/Linux, so the whole group can be stopped.
-    detached: process.platform !== 'win32'
-  });
-}
-
-/** Stops the shell and everything it started (servers often run as child processes). */
-function killTree(child: ChildProcess): void {
-  if (child.pid === undefined || child.exitCode !== null) return;
-  if (process.platform === 'win32') {
-    spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => child.kill());
-  } else {
-    try {
-      process.kill(-child.pid, 'SIGTERM');
-    } catch {
-      child.kill('SIGTERM');
-    }
+/** Stops the shell and everything it started; model servers get a chance to shut down cleanly. */
+function stopServer(child: ChildProcess): void {
+  if (process.platform === 'win32' || child.pid === undefined || child.exitCode !== null) return killTree(child);
+  try {
+    process.kill(-child.pid, 'SIGTERM');
+  } catch {
+    child.kill('SIGTERM');
   }
 }
 
@@ -105,8 +92,8 @@ export class LocalServerManager {
     this.startTimeoutMs = options.startTimeoutMs ?? 5 * 60_000;
     this.pollIntervalMs = options.pollIntervalMs ?? 1_000;
     this.probe = options.probe ?? httpProbe;
-    this.spawnCommand = options.spawn ?? shellSpawn;
-    this.kill = options.kill ?? killTree;
+    this.spawnCommand = options.spawn ?? ((command) => shellSpawn(command));
+    this.kill = options.kill ?? stopServer;
   }
 
   private server(id: string): Server {

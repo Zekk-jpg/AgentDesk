@@ -518,6 +518,199 @@ describe('tool use', () => {
   });
 });
 
+describe('running commands', () => {
+  const toolCall = (id: string, name: string, input: unknown) => ({ id, name, input });
+  /** A command line running a short Node script; works in cmd.exe and /bin/sh. Avoid " $ % ` in `js`. */
+  const node = (js: string) => `"${process.execPath}" -e "${js}"`;
+  const onDisk = (rel: string) => (fs.existsSync(path.join(tmp, rel)) ? fs.readFileSync(path.join(tmp, rel), 'utf8') : null);
+
+  /** Waits for the conversation's command to ask for approval, then answers. */
+  async function answer(decision: 'run' | 'apply-and-run' | 'deny') {
+    let id = '';
+    await vi.waitFor(() => {
+      const [live] = runner.commands.live(conversationId);
+      expect(live?.state).toBe('awaiting-approval');
+      id = live!.id;
+    });
+    runner.commands.decide(id, decision);
+  }
+
+  /** The tool results the model got back in its last request. */
+  const lastResults = () => (fake.requests.at(-1)!.messages.at(-1) as { results: { content: string; isError: boolean }[] }).results;
+
+  /** One model call with these tool calls, then a closing text reply. */
+  const scriptCalls = (...turns: ReturnType<typeof toolCall>[][]) => {
+    fake.script = async (request, n) => {
+      const calls = turns[n - 1];
+      if (calls) return { stopReason: 'tool_use', toolCalls: calls };
+      request.onText('Done.');
+      return { stopReason: 'end' };
+    };
+  };
+
+  async function commander() {
+    const agent = await makeAgent('coder', { canRunCommands: true });
+    agentService.addMember(conversationId, agent.id);
+    return agent;
+  }
+
+  it('offers run_command only to agents allowed to run commands that can also change files', async () => {
+    expect(await makeAgent('plain')).toMatchObject({ canRunCommands: false });
+    await makeAgent('runner', { canRunCommands: true });
+    await makeAgent('looker', { canRunCommands: true, toolAccess: 'read' });
+    await say('@plain hi');
+    await say('@runner hi');
+    await say('@looker hi');
+    const names = fake.requests.map((r) => r.tools!.map((t) => t.name));
+    expect(names[0]).not.toContain('run_command');
+    expect(names[1]).toContain('run_command');
+    expect(names[2]).not.toContain('run_command');
+    expect(fake.requests[1]!.system).toContain('run_command');
+    expect(fake.requests[0]!.system).not.toContain('run_command');
+  });
+
+  it('runs a command once the user approves it and gives the model its output', async () => {
+    await commander();
+    scriptCalls([toolCall('c1', 'run_command', { command: node("console.log('tests passed'); process.exit(1)") })]);
+    app.sendUserMessage(conversationId, 'Run the tests');
+    await answer('run');
+    await runner.idle();
+
+    const [result] = lastResults();
+    expect(result!.isError).toBe(true); // exit code 1
+    expect(result!.content).toContain('Exit code: 1');
+    expect(result!.content).toContain('tests passed');
+    const message = agentMessages()[0]!;
+    expect(message).toMatchObject({ status: 'complete', content: 'Done.' });
+    const [step] = runner.steps(message.runId!);
+    expect(step).toMatchObject({ name: 'run_command', status: 'error', detail: expect.stringContaining('exit code 1') });
+    expect(step!.output).toContain('tests passed');
+    expect(runner.commands.live(conversationId)).toEqual([]);
+  });
+
+  it('does not run a command the user denies', async () => {
+    await commander();
+    scriptCalls([toolCall('c1', 'run_command', { command: node("require('fs').writeFileSync('ran.txt', 'x')") })]);
+    app.sendUserMessage(conversationId, 'Go');
+    await answer('deny');
+    await runner.idle();
+    expect(onDisk('ran.txt')).toBeNull();
+    expect(lastResults()[0]).toMatchObject({ isError: true, content: expect.stringContaining('did not allow') });
+    expect(runner.steps(agentMessages()[0]!.runId!)[0]).toMatchObject({ status: 'error', detail: 'not allowed by the user', output: null });
+  });
+
+  it('can apply the changes so far before running, and collects later changes in a new set', async () => {
+    await commander();
+    scriptCalls(
+      [toolCall('w1', 'write_file', { path: 'a.txt', content: 'from the agent' })],
+      [toolCall('c1', 'run_command', { command: node("console.log(require('fs').readFileSync('a.txt', 'utf8'))") })],
+      [toolCall('w2', 'write_file', { path: 'b.txt', content: 'later' })]
+    );
+    app.sendUserMessage(conversationId, 'Change and test');
+    await vi.waitFor(() => expect(runner.commands.live(conversationId)[0]?.unappliedFiles).toEqual(['a.txt']));
+    await answer('apply-and-run');
+    await runner.idle();
+
+    expect(onDisk('a.txt')).toBe('from the agent');
+    const commandResult = (fake.requests[2]!.messages.at(-1) as { results: { content: string }[] }).results[0]!.content;
+    expect(commandResult).toContain('from the agent');
+    expect(commandResult).toContain('were applied to the project first');
+    const sets = changeSets.list(app.workspaces.list()[0]!.id);
+    expect(sets.map((s) => [s.status, s.files.map((f) => f.path)])).toEqual(
+      expect.arrayContaining([
+        ['applied', ['a.txt']],
+        ['pending', ['b.txt']]
+      ])
+    );
+    // The reply links the set still waiting for review.
+    expect(changeSets.get(agentMessages()[0]!.changeSetId!).files.map((f) => f.path)).toEqual(['b.txt']);
+    expect(onDisk('b.txt')).toBeNull();
+  });
+
+  it('links the applied set when nothing changed after the command', async () => {
+    await commander();
+    scriptCalls([toolCall('w1', 'write_file', { path: 'a.txt', content: 'x' })], [toolCall('c1', 'run_command', { command: node('1') })]);
+    app.sendUserMessage(conversationId, 'Go');
+    await answer('apply-and-run');
+    await runner.idle();
+    expect(changeSets.get(agentMessages()[0]!.changeSetId!)).toMatchObject({ status: 'applied' });
+  });
+
+  it('can run a command without applying the changes', async () => {
+    await commander();
+    scriptCalls(
+      [toolCall('w1', 'write_file', { path: 'a.txt', content: 'x' })],
+      [toolCall('c1', 'run_command', { command: node("console.log(require('fs').existsSync('a.txt') ? 'found' : 'missing')") })]
+    );
+    app.sendUserMessage(conversationId, 'Go');
+    await answer('run');
+    await runner.idle();
+    expect(lastResults()[0]!.content).toContain('missing');
+    expect(lastResults()[0]!.content).toContain('without applying your changes');
+    expect(changeSets.get(agentMessages()[0]!.changeSetId!)).toMatchObject({ status: 'pending' });
+  });
+
+  it('does not run the command when the changes conflict with the disk', async () => {
+    fs.writeFileSync(path.join(tmp, 'a.txt'), 'original');
+    await commander();
+    scriptCalls(
+      [toolCall('w1', 'write_file', { path: 'a.txt', content: 'agent' })],
+      [toolCall('c1', 'run_command', { command: node("require('fs').writeFileSync('ran.txt', 'x')") })]
+    );
+    app.sendUserMessage(conversationId, 'Go');
+    await vi.waitFor(() => expect(runner.commands.live(conversationId)).toHaveLength(1));
+    fs.writeFileSync(path.join(tmp, 'a.txt'), 'edited by the user meanwhile');
+    await answer('apply-and-run');
+    await runner.idle();
+    expect(onDisk('ran.txt')).toBeNull();
+    expect(onDisk('a.txt')).toBe('edited by the user meanwhile');
+    expect(lastResults()[0]!.content).toContain('could not be applied');
+    expect(changeSets.get(agentMessages()[0]!.changeSetId!)).toMatchObject({ status: 'pending' });
+  });
+
+  it('reads files a command changed from disk again', async () => {
+    fs.writeFileSync(path.join(tmp, 'gen.txt'), 'old');
+    await commander();
+    scriptCalls(
+      [toolCall('r1', 'read_file', { path: 'gen.txt' })],
+      [toolCall('c1', 'run_command', { command: node("require('fs').writeFileSync('gen.txt', 'regenerated')") })],
+      [toolCall('r2', 'read_file', { path: 'gen.txt' })]
+    );
+    app.sendUserMessage(conversationId, 'Go');
+    await answer('run');
+    await runner.idle();
+    expect(lastResults()[0]!.content).toBe('regenerated');
+  });
+
+  it('runs commands in a folder of the project only', async () => {
+    fs.mkdirSync(path.join(tmp, 'pkg'));
+    await commander();
+    scriptCalls(
+      [toolCall('c1', 'run_command', { command: 'echo hi', cwd: '../outside' })],
+      [toolCall('c2', 'run_command', { command: 'echo hi', cwd: 'missing' })],
+      [toolCall('c3', 'run_command', { command: node('console.log(process.cwd())'), cwd: 'pkg' })]
+    );
+    app.sendUserMessage(conversationId, 'Go');
+    await answer('run');
+    await runner.idle();
+    const results = fake.requests.slice(1).map((r) => (r.messages.at(-1) as { results: { content: string }[] }).results[0]!.content);
+    expect(results[0]).toContain('outside the project');
+    expect(results[1]).toContain('is not a folder');
+    expect(results[2]).toContain(`${path.sep}pkg`);
+  });
+
+  it('stops waiting for approval when the reply is stopped', async () => {
+    await commander();
+    scriptCalls([toolCall('c1', 'run_command', { command: 'echo hi' })]);
+    app.sendUserMessage(conversationId, 'Go');
+    await vi.waitFor(() => expect(runner.commands.live(conversationId)).toHaveLength(1));
+    runner.cancel(agentMessages()[0]!.runId!);
+    await runner.idle();
+    expect(agentMessages()[0]!.status).toBe('cancelled');
+    expect(runner.commands.live(conversationId)).toEqual([]);
+  });
+});
+
 describe('agents talking to each other', () => {
   /** Each agent answers with the text `say(agentName, call)` returns. */
   const byAgent = (say: (name: string, call: number) => string): Script => async (request, call) => {

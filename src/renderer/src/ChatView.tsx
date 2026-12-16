@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent } from 'react';
-import type { Agent, AttachmentInfo, Conversation, Message, ToolStep, Workspace } from '../../shared/domain';
-import { errorText, useAgents, useChangeSets, useImageUrl, useMembers, useMessages, useRunSteps, useSummary } from './data';
+import type { Agent, AttachmentInfo, CommandDecision, Conversation, LiveCommand, Message, ToolStep, Workspace } from '../../shared/domain';
+import { errorText, useAgents, useChangeSets, useImageUrl, useLiveCommands, useMembers, useMessages, useRunSteps, useSummary } from './data';
 
 /** Matches the main process's limits, so mistakes show before sending. */
 const MAX_IMAGES = 4;
@@ -127,13 +127,14 @@ function MessageList({
   onReviewChanges(changeSetId: string): void;
 }) {
   const query = useMessages(conversationId);
+  const commands = useLiveCommands(conversationId).data ?? [];
   const scroller = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
 
   // Pages are newest-first; show oldest at the top.
   const messages = query.data ? query.data.pages.slice().reverse().flatMap((p) => p.messages) : [];
   const last = messages.at(-1);
-  const followKey = `${last?.id}:${last?.content.length}:${last?.status}`;
+  const followKey = `${last?.id}:${last?.content.length}:${last?.status}:${commands.map((c) => `${c.id}${c.state}${c.output.length}`).join()}`;
   const firstStreaming = messages.find((m) => m.status === 'streaming')?.id;
 
   // Follow new messages and streaming text only when the user is already at the bottom.
@@ -164,6 +165,7 @@ function MessageList({
           message={m}
           // Replies take turns: any reply after the first one still streaming is waiting.
           waiting={m.status === 'streaming' && m.id !== firstStreaming}
+          command={m.runId ? commands.find((c) => c.runId === m.runId) : undefined}
           workspaceId={workspaceId}
           onReviewChanges={onReviewChanges}
         />
@@ -233,11 +235,14 @@ const formatTokens = (n: number) => n.toLocaleString();
 function MessageItem({
   message,
   waiting,
+  command,
   workspaceId,
   onReviewChanges
 }: {
   message: Message;
   waiting: boolean;
+  /** A command this reply wants to run or is running. */
+  command: LiveCommand | undefined;
   workspaceId: string;
   onReviewChanges(changeSetId: string): void;
 }) {
@@ -250,7 +255,11 @@ function MessageItem({
   const current = streaming ? steps.findLast((s) => s.status === 'running') : undefined;
   const activity = waiting
     ? 'waiting for its turn…'
-    : current
+    : command?.state === 'awaiting-approval'
+      ? 'waiting for your approval…'
+      : command?.state === 'running'
+        ? 'running a command…'
+        : current
       ? `${current.name} ${current.target}…`
       : steps.length
         ? 'working…'
@@ -293,6 +302,7 @@ function MessageItem({
         )}
       </div>
       {steps.length > 0 && <ToolSteps steps={steps} live={streaming} />}
+      {command && <CommandCard command={command} />}
       {message.attachments.length > 0 && (
         <div className="msg-images">
           {message.attachments.map((a) => (
@@ -335,6 +345,98 @@ function formatBytes(n: number): string {
   return n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
+function formatElapsed(since: string | null, now: number): string {
+  if (!since) return '';
+  const seconds = Math.max(0, Math.round((now - Date.parse(since)) / 1000));
+  return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+}
+
+/** A command an agent wants to run (with the user's choices) or is running (with its output so far). */
+function CommandCard({ command }: { command: LiveCommand }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const running = command.state === 'running';
+  const files = command.unappliedFiles;
+  const output = useRef<HTMLPreElement>(null);
+
+  useEffect(() => {
+    if (!running) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [running]);
+  useLayoutEffect(() => {
+    if (output.current) output.current.scrollTop = output.current.scrollHeight;
+  }, [command.output]);
+
+  const decide = async (decision: CommandDecision) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await window.agentDesk.commands.decide(command.id, decision);
+    } catch (err) {
+      setError(errorText(err));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className={`command-card${running ? ' running' : ' asking'}`} role="group" aria-label={running ? 'Running command' : 'Command waiting for approval'}>
+      <p className="small command-head">
+        {running ? (
+          <>
+            Running{command.cwd && <> in <span className="mono">{command.cwd}</span></>} · {formatElapsed(command.startedAt, now)}
+          </>
+        ) : (
+          <>
+            <strong>@{command.agentName}</strong> wants to run{command.cwd && <> in <span className="mono">{command.cwd}</span></>}:
+          </>
+        )}
+      </p>
+      <pre className="command-line">{command.command}</pre>
+      {running ? (
+        <pre className="command-output" ref={output}>
+          {command.output || 'No output yet.'}
+        </pre>
+      ) : (
+        <>
+          {files.length > 0 && (
+            <p className="small">
+              This conversation has unapplied changes to {files.length} file{files.length === 1 ? '' : 's'} (
+              <span className="mono">{files.slice(0, 5).join(', ')}{files.length > 5 ? ', …' : ''}</span>). The command sees them only if you apply them
+              first.
+            </p>
+          )}
+          <p className="muted small">
+            It runs on your computer with your permissions and can change or delete files outside the change review. It is stopped after{' '}
+            {command.timeoutSeconds} s.
+          </p>
+          <div className="command-actions">
+            {files.length > 0 ? (
+              <>
+                <button disabled={busy} onClick={() => void decide('apply-and-run')}>
+                  Apply changes and run
+                </button>
+                <button className="secondary" disabled={busy} onClick={() => void decide('run')}>
+                  Run without them
+                </button>
+              </>
+            ) : (
+              <button disabled={busy} onClick={() => void decide('run')}>
+                Run
+              </button>
+            )}
+            <button className="secondary" disabled={busy} onClick={() => void decide('deny')}>
+              Don't run
+            </button>
+          </div>
+        </>
+      )}
+      {error && <p className="error small">{error}</p>}
+    </div>
+  );
+}
+
 const STEP_ICON: Record<ToolStep['status'], string> = { running: '…', ok: '✓', error: '✗' };
 
 /** The tools a reply used: open while it works, folded afterwards. */
@@ -360,6 +462,12 @@ function ToolSteps({ steps, live }: { steps: ToolStep[]; live: boolean }) {
             </span>
             <span className="mono">{step.name}</span> <span className="step-target">{step.target}</span>
             {step.detail && <span className="muted step-detail"> — {step.detail}</span>}
+            {step.output !== null && (
+              <details className="step-output">
+                <summary className="small muted">Output</summary>
+                <pre className="command-output">{step.output}</pre>
+              </details>
+            )}
           </li>
         ))}
       </ol>
@@ -412,6 +520,7 @@ function Composer({ conversationId }: { conversationId: string }) {
   const messages = useMessages(conversationId);
   // Replies in progress; their Stop buttons live here so they never scroll out of view.
   const replying = (messages.data?.pages[0]?.messages ?? []).filter((m) => m.status === 'streaming' && m.runId);
+  const asking = new Set((useLiveCommands(conversationId).data ?? []).filter((c) => c.state === 'awaiting-approval').map((c) => c.runId));
 
   useEffect(() => input.current?.focus(), [conversationId]);
   // Images picked for one conversation don't follow to another.
@@ -563,7 +672,9 @@ function Composer({ conversationId }: { conversationId: string }) {
           )}
           {replying.map((m) => (
             <span key={m.id} className="replying-item">
-              <span className="muted small">@{m.authorName ?? 'agent'} is replying…</span>
+              <span className={asking.has(m.runId!) ? 'small attention' : 'muted small'}>
+                @{m.authorName ?? 'agent'} {asking.has(m.runId!) ? 'is waiting for your approval to run a command' : 'is replying…'}
+              </span>
               <button
                 type="button"
                 className="secondary small-btn"

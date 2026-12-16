@@ -239,6 +239,17 @@ export const migrations: readonly Migration[] = [
       );
       CREATE INDEX idx_conversation_summaries_conversation ON conversation_summaries(conversation_id);
     `
+  },
+  {
+    id: 7,
+    name: 'run_command',
+    sql: `
+      -- Whether the agent may ask to run shell commands (each one still needs the user's approval).
+      ALTER TABLE agents ADD COLUMN can_run_commands INTEGER NOT NULL DEFAULT 0 CHECK (can_run_commands IN (0, 1));
+
+      -- What a command printed (run_command only), so the user can read it later.
+      ALTER TABLE tool_calls ADD COLUMN output TEXT;
+    `
   }
 ];
 

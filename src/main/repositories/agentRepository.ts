@@ -10,6 +10,7 @@ interface AgentRow {
   provider_id: string | null;
   model: string;
   tool_access: ToolAccess;
+  can_run_commands: number;
   max_steps: number;
   created_at: string;
   updated_at: string;
@@ -23,12 +24,19 @@ const toAgent = (row: AgentRow): Agent => ({
   providerId: row.provider_id,
   model: row.model,
   toolAccess: row.tool_access,
+  canRunCommands: row.can_run_commands === 1,
   maxSteps: row.max_steps,
   createdAt: row.created_at,
   updatedAt: row.updated_at
 });
 
-export type AgentFields = Pick<Agent, 'name' | 'description' | 'systemPrompt' | 'providerId' | 'model' | 'toolAccess' | 'maxSteps'>;
+export type AgentFields = Pick<
+  Agent,
+  'name' | 'description' | 'systemPrompt' | 'providerId' | 'model' | 'toolAccess' | 'canRunCommands' | 'maxSteps'
+>;
+
+/** SQLite has no booleans. */
+const toRow = (agent: Agent) => ({ ...agent, canRunCommands: agent.canRunCommands ? 1 : 0 });
 
 export class AgentRepository {
   constructor(private readonly db: Db) {}
@@ -56,9 +64,9 @@ export class AgentRepository {
     const agent: Agent = { id: newId(), ...fields, createdAt: now, updatedAt: now };
     runNamed(
       this.db,
-      `INSERT INTO agents (id, name, description, system_prompt, provider_id, model, tool_access, max_steps, created_at, updated_at)
-       VALUES (@id, @name, @description, @systemPrompt, @providerId, @model, @toolAccess, @maxSteps, @createdAt, @updatedAt)`,
-      agent
+      `INSERT INTO agents (id, name, description, system_prompt, provider_id, model, tool_access, can_run_commands, max_steps, created_at, updated_at)
+       VALUES (@id, @name, @description, @systemPrompt, @providerId, @model, @toolAccess, @canRunCommands, @maxSteps, @createdAt, @updatedAt)`,
+      toRow(agent)
     );
     return agent;
   }
@@ -70,9 +78,9 @@ export class AgentRepository {
     runNamed(
       this.db,
       `UPDATE agents SET name = @name, description = @description, system_prompt = @systemPrompt,
-         provider_id = @providerId, model = @model, tool_access = @toolAccess, max_steps = @maxSteps,
-         updated_at = @updatedAt WHERE id = @id`,
-      next
+         provider_id = @providerId, model = @model, tool_access = @toolAccess, can_run_commands = @canRunCommands,
+         max_steps = @maxSteps, updated_at = @updatedAt WHERE id = @id`,
+      toRow(next)
     );
     return next;
   }

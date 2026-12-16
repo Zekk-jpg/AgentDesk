@@ -1,5 +1,5 @@
-import type { Agent, ConversationSummary, Message, MessageStatus, TokenUsage, ToolStep } from '../../shared/domain';
-import { describeTask, parseTextualToolCall, prepareCall, toolSpecs, toolsFor, type ToolContext } from '../agent/tools';
+import type { Agent, ApplyResult, Conversation, ConversationSummary, Message, MessageStatus, TokenUsage, ToolStep } from '../../shared/domain';
+import { describeTask, parseTextualToolCall, prepareCall, toolSpecs, toolsFor, type ToolContext, type ToolOutcome } from '../agent/tools';
 import { transaction, type Db } from '../db/sqlite';
 import {
   ProviderError,
@@ -21,8 +21,10 @@ import { SummaryRepository } from '../repositories/summaryRepository';
 import { ToolCallRepository } from '../repositories/toolCallRepository';
 import { WorkspaceRepository } from '../repositories/workspaceRepository';
 import { FileView } from '../workspace/fileView';
+import { PathError } from '../workspace/sandbox';
 import { parseMentions } from './agentService';
 import type { ChangeSetService } from './changeSetService';
+import { clipMiddle, CommandService, type CommandResult } from './commandService';
 import { planContext, SUMMARY_SYSTEM, summaryInput, toTranscript, type ContextLimits } from './contextBuilder';
 import { UserError } from './errors';
 import type { EventSink } from './events';
@@ -36,7 +38,24 @@ export interface RunnerOptions {
   contextMessages?: number;
   /** Rough size of the earlier messages an agent sees, in characters; older ones are summarized. */
   contextChars?: number;
+  /** Runs the commands agents ask for, once approved. */
+  commands?: CommandService;
 }
+
+/** A run's state that running a command needs (applying changes replaces the run's view). */
+interface CommandRun {
+  runId: string;
+  conversation: Conversation;
+  agent: Agent;
+  signal: AbortSignal;
+  view(): FileView;
+  setView(view: FileView): void;
+  /** Change sets applied during the run, oldest first. */
+  appliedSets: string[];
+}
+
+/** How much of a command's output the model is shown. */
+const COMMAND_OUTPUT_FOR_MODEL = 20_000;
 
 /** Messages after the summary that are loaded to build a context. */
 const MAX_LOADED_MESSAGES = 400;
@@ -95,6 +114,7 @@ export class AgentRunner {
   private readonly attachments: AttachmentRepository;
   private readonly summaries: SummaryRepository;
   private readonly limits: ContextLimits;
+  readonly commands: CommandService;
   private closed = false;
 
   constructor(
@@ -117,6 +137,7 @@ export class AgentRunner {
     changeSets.isConversationBusy = (conversationId) => this.isConversationBusy(conversationId);
     this.flushIntervalMs = options.flushIntervalMs ?? 80;
     this.limits = { messages: options.contextMessages ?? 50, chars: options.contextChars ?? 60_000 };
+    this.commands = options.commands ?? new CommandService(events);
   }
 
   /** Call once at startup: fails runs a previous session left unfinished. */
@@ -258,6 +279,7 @@ export class AgentRunner {
     let usage: TokenUsage | null = null;
     let view: FileView | null = null;
     let toolContext: ToolContext | null = null;
+    const appliedSets: string[] = [];
     let sentImages = false;
     const conversation = this.conversations.get(trigger.conversationId);
 
@@ -268,18 +290,38 @@ export class AgentRunner {
       const provider = await this.providers.resolve(agent.providerId, signal);
       signal.throwIfAborted(); // stopped while the provider was being set up
 
-      const tools = toolsFor(agent.toolAccess);
+      const tools = toolsFor(agent.toolAccess, { commands: agent.canRunCommands });
+      const canRunCommands = tools.some((t) => t.group === 'commands');
       if (tools.length) {
         const sandbox = this.changeSets.sandboxFor(conversation.workspaceId);
-        view = new FileView(sandbox, this.changeSets.pendingFiles(conversation.id));
-        toolContext = { view, tasks: this.taskService.forAgent(conversation.workspaceId, conversation.id, agent.name) };
+        const ctx: ToolContext = {
+          view: new FileView(sandbox, this.changeSets.pendingFiles(conversation.id)),
+          tasks: this.taskService.forAgent(conversation.workspaceId, conversation.id, agent.name)
+        };
+        view = ctx.view;
+        if (canRunCommands) {
+          const run: CommandRun = {
+            runId,
+            conversation,
+            agent,
+            signal,
+            appliedSets,
+            view: () => ctx.view,
+            setView: (next) => {
+              ctx.view = next;
+              view = next;
+            }
+          };
+          ctx.commands = { run: (input) => this.runCommand(run, input) };
+        }
+        toolContext = ctx;
       }
       const specs = toolSpecs(tools);
       const context = await this.context(agent, trigger, provider, runId, signal);
       usage = addUsage(usage, context.usage);
       const history: ChatMessage[] = context.history;
       sentImages = history.some((m) => m.role === 'user' && m.images?.length);
-      const system = this.systemPrompt(agent, conversation.id, tools.length > 0, context.summary);
+      const system = this.systemPrompt(agent, conversation.id, tools.length > 0, canRunCommands, context.summary);
 
       for (let iteration = 1; ; iteration++) {
         const wrapUp = iteration > agent.maxSteps;
@@ -347,7 +389,7 @@ export class AgentRunner {
           break;
         }
 
-        const results = this.runTools(runId, conversation.id, iteration, tools, toolContext!, calls);
+        const results = await this.runTools(runId, conversation.id, iteration, tools, toolContext!, calls);
         const note = iteration === agent.maxSteps ? WRAP_UP : undefined;
         if (textual) {
           history.push({ role: 'assistant', content: result.text });
@@ -362,7 +404,7 @@ export class AgentRunner {
         signal.throwIfAborted();
       }
 
-      if (status === 'complete' && !text.trim() && !view?.changes().length) {
+      if (status === 'complete' && !text.trim() && !view?.changes().length && appliedSets.length === 0) {
         status = 'error';
         error = 'The model returned an empty reply.';
       }
@@ -386,16 +428,18 @@ export class AgentRunner {
     let changeSetId: string | null = null;
     if (view && conversation) {
       try {
-        changeSetId = this.changeSets.saveRunChanges({
+        const saved = this.changeSets.saveRunChanges({
           workspaceId: conversation.workspaceId,
           conversationId: conversation.id,
           agentId: agent.id,
           agentName: agent.name,
           files: view.changes()
         });
+        // Changes applied before a command are already on disk; the reply links the newest set.
+        changeSetId = saved ?? appliedSets.at(-1) ?? null;
         const workspace = this.workspaces.get(conversation.workspaceId);
-        if (changeSetId && status === 'complete' && workspace?.approvalMode === 'auto') {
-          const applied = this.changeSets.autoApply(changeSetId);
+        if (saved && status === 'complete' && workspace?.approvalMode === 'auto') {
+          const applied = this.changeSets.autoApply(saved);
           if (!applied.ok) {
             error = 'Some files changed on disk while the agent worked, so its changes were not applied. Review them in Changes.';
           }
@@ -416,31 +460,117 @@ export class AgentRunner {
     if (final && status === 'complete') this.passOn(agent, final, chain);
   }
 
-  private runTools(
+  /** Runs a model call's tools one after another (a command may wait for the user). */
+  private async runTools(
     runId: string,
     conversationId: string,
     iteration: number,
     tools: ReturnType<typeof toolsFor>,
     ctx: ToolContext,
     calls: ToolCall[]
-  ): ToolResult[] {
-    return calls.map((call) => {
+  ): Promise<ToolResult[]> {
+    const results: ToolResult[] = [];
+    for (const call of calls) {
       const prepared = prepareCall(tools, ctx, call.name, call.input);
       let step: ToolStep = this.toolCalls.start({ runId, iteration, name: call.name, target: prepared.target, input: call.input });
       this.events.emit({ type: 'run.step', conversationId, step });
       const started = performance.now();
-      const outcome = prepared.run();
+      const outcome = await prepared.run();
+      if (this.closed) return results; // quitting: the next start marks the step interrupted
       step = this.toolCalls.finish(step, {
         ok: outcome.ok,
         detail: outcome.summary.slice(0, 300),
-        durationMs: Math.round(performance.now() - started)
+        durationMs: Math.round(performance.now() - started),
+        output: outcome.output ?? null
       });
       this.events.emit({ type: 'run.step', conversationId, step });
-      return { callId: call.id, content: outcome.content, isError: !outcome.ok };
-    });
+      results.push({ callId: call.id, content: outcome.content, isError: !outcome.ok });
+    }
+    return results;
   }
 
-  private systemPrompt(agent: Agent, conversationId: string, hasTools: boolean, summary: ConversationSummary | null): string {
+  /**
+   * run_command: asks the user, applies the conversation's changes first if they chose that,
+   * runs the command and reports what it printed. Throws PathError for a bad folder.
+   */
+  private async runCommand(run: CommandRun, input: { command: string; cwd: string; timeoutSeconds: number }): Promise<ToolOutcome> {
+    const view = run.view();
+    const cwd = view.sandbox.normalize(input.cwd);
+    if (!view.sandbox.isDirectory(cwd)) throw new PathError(`"${cwd || '.'}" is not a folder in the project.`);
+    const absoluteCwd = view.sandbox.resolve(cwd);
+    const unapplied = view.changes().map((c) => c.path);
+    const { id, decision } = await this.commands.ask(
+      {
+        runId: run.runId,
+        conversationId: run.conversation.id,
+        agentName: run.agent.name,
+        command: input.command,
+        cwd,
+        unappliedFiles: unapplied,
+        timeoutSeconds: input.timeoutSeconds
+      },
+      run.signal
+    );
+    if (decision === 'deny') {
+      return {
+        ok: false,
+        content: 'The user did not allow this command, so it was not run. Do not try to get the same effect another way; continue without it, or ask the user.',
+        summary: 'not allowed by the user'
+      };
+    }
+    let note = '';
+    if (decision === 'apply-and-run' && unapplied.length) {
+      let applied: ApplyResult;
+      try {
+        applied = this.applyRunChanges(run, view);
+      } catch (error) {
+        this.commands.discard(id);
+        throw error;
+      }
+      if (!applied.ok) {
+        this.commands.discard(id);
+        const files = applied.conflicts.map((c) => `${c.path} (${c.reason})`).join(', ');
+        return {
+          ok: false,
+          content: `Your file changes could not be applied, so the command was not run: ${files}. Your changes stay pending for the user to review.`,
+          summary: 'changes not applied (conflict)'
+        };
+      }
+      note = `Your changes to ${unapplied.length} file${unapplied.length === 1 ? '' : 's'} were applied to the project first.`;
+    } else if (unapplied.length) {
+      note = `The user ran it without applying your changes: it saw the files on disk, not your unapplied changes to ${unapplied.length} file${unapplied.length === 1 ? '' : 's'}.`;
+    }
+    const result = await this.commands.execute(id, absoluteCwd, run.signal);
+    // The command may have changed files: read unchanged ones from disk again.
+    run.view().forgetUnchanged();
+    return describeCommand(input.command, cwd, input.timeoutSeconds, result, note);
+  }
+
+  /** Saves the run's changes so far as the pending set and applies it; the run then starts a fresh view. */
+  private applyRunChanges(run: CommandRun, view: FileView): ApplyResult {
+    const setId = this.changeSets.saveRunChanges({
+      workspaceId: run.conversation.workspaceId,
+      conversationId: run.conversation.id,
+      agentId: run.agent.id,
+      agentName: run.agent.name,
+      files: view.changes()
+    });
+    if (!setId) return { ok: true };
+    const result = this.changeSets.applyForRun(setId);
+    if (result.ok) {
+      run.appliedSets.push(setId);
+      run.setView(new FileView(view.sandbox));
+    }
+    return result;
+  }
+
+  private systemPrompt(
+    agent: Agent,
+    conversationId: string,
+    hasTools: boolean,
+    canRunCommands: boolean,
+    summary: ConversationSummary | null
+  ): string {
     const conversation = this.conversations.get(conversationId);
     const workspace = conversation ? this.workspaces.get(conversation.workspaceId) : null;
     const others = this.agents.listMembers(conversationId).filter((a) => a.id !== agent.id);
@@ -468,6 +598,9 @@ export class AgentRunner {
         ? `Other agents here: ${others.map((a) => `@${a.name}`).join(', ')}. Their messages appear as "[@name]: ...". To ask one of them to act, mention it with @name in your reply; it answers after you. Mention an agent only when you want it to do something.`
         : '',
       fileLine,
+      canRunCommands
+        ? 'You can run shell commands with run_command, e.g. to build and test your changes. The user approves each command first and may deny it. Commands see the files on disk: your unapplied changes are included only if the user applies them first. Change files with your file tools, not with commands.'
+        : '',
       hasTools && workspace ? this.taskLines(workspace.id) : '',
       'Reply in Markdown.',
       summary ? `\nSummary of the earlier part of this conversation (those messages are not shown):\n${summary.content}` : ''
@@ -611,6 +744,37 @@ export class AgentRunner {
     this.closed = true;
     for (const run of this.active.values()) run.controller.abort();
   }
+}
+
+function formatSeconds(ms: number): string {
+  return ms < 10_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms / 1000)} s`;
+}
+
+/** A command's result as the model sees it, with a one-line summary for the UI. */
+function describeCommand(command: string, cwd: string, timeoutSeconds: number, result: CommandResult, note: string): ToolOutcome {
+  let status: string;
+  let summary: string;
+  if (result.startError) {
+    status = `The command could not be started: ${result.startError}`;
+    summary = 'could not start';
+  } else if (result.timedOut) {
+    status = `It was stopped after ${timeoutSeconds} seconds (the time limit).`;
+    summary = `stopped after ${timeoutSeconds} s (time limit)`;
+  } else if (result.stopped) {
+    status = 'It was stopped.';
+    summary = 'stopped';
+  } else {
+    status = `Exit code: ${result.exitCode ?? 'none'}`;
+    summary = `exit code ${result.exitCode ?? 'none'} · ${formatSeconds(result.durationMs)}`;
+  }
+  const output = result.output ? clipMiddle(result.output, COMMAND_OUTPUT_FOR_MODEL) : '(no output)';
+  const content = [`$ ${command}${cwd ? `   (in ${cwd})` : ''}`, status, note, '', output].filter((line, i) => line || i === 3).join('\n');
+  return {
+    ok: !result.startError && !result.timedOut && !result.stopped && result.exitCode === 0,
+    content,
+    summary,
+    output: result.output || '(no output)'
+  };
 }
 
 function describeError(error: unknown): string {
