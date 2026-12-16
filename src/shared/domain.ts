@@ -180,6 +180,28 @@ export interface ToolStep {
  */
 export type CommandDecision = 'run' | 'apply-and-run' | 'deny';
 
+/** What an activity log entry is about. */
+export type AuditCategory = 'commands' | 'changes' | 'workspaces' | 'agents' | 'providers';
+
+/**
+ * One entry of the activity log: a notable action, by the user (`user`) or done by AgentDesk on
+ * its own (`app`, e.g. applying changes in auto mode). Entries are never changed or removed.
+ */
+export interface AuditEvent {
+  id: number;
+  createdAt: string;
+  /** The workspace it happened in (kept after the workspace is removed), if any. */
+  workspaceId: string | null;
+  workspaceName: string | null;
+  category: AuditCategory;
+  /** Machine-readable kind, e.g. `command.ran`, `changes.applied`. */
+  action: string;
+  actor: 'user' | 'app';
+  summary: string;
+  /** Longer text shown under the summary: a command, a list of files. */
+  detail: string | null;
+}
+
 /** A command an agent asked to run that is waiting for approval or still running. */
 export interface LiveCommand {
   id: string;
@@ -276,4 +298,5 @@ export type AppEvent =
   | { type: 'local_server.changed'; status: LocalServerStatus }
   | { type: 'update.changed'; status: UpdateStatus }
   | { type: 'providers.changed' }
-  | { type: 'agents.changed' };
+  | { type: 'agents.changed' }
+  | { type: 'audit.added'; event: AuditEvent };

@@ -109,7 +109,7 @@ src/
     services/          application logic (no Electron imports, unit-tested): workspaces,
                        providers, agents, the agent runner (routing, tool loop, streaming,
                        cancel, agent-to-agent hand-over), change sets (apply / reject /
-                       revert, conflicts), commands agents ask to run, the task board,
+                       revert, conflicts), commands agents ask to run, the activity log, the task board,
                        conversation context and summaries, image checks, local model
                        servers and updates
     secrets/           OS-encrypted secret store (Electron safeStorage)

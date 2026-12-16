@@ -6,8 +6,8 @@ import {
   type InfiniteData,
   type QueryClient
 } from '@tanstack/react-query';
-import type { MessagePage } from '../../shared/api';
-import type { Agent, AppEvent, Conversation, LiveCommand, LocalServerStatus, Message, ToolStep, Workspace } from '../../shared/domain';
+import type { AuditPage, MessagePage } from '../../shared/api';
+import type { Agent, AppEvent, AuditCategory, Conversation, LiveCommand, LocalServerStatus, Message, ToolStep, Workspace } from '../../shared/domain';
 
 const api = () => window.agentDesk;
 
@@ -25,7 +25,8 @@ export const keys = {
   tasks: (workspaceId: string) => ['tasks', workspaceId] as const,
   summary: (conversationId: string) => ['summary', conversationId] as const,
   servers: ['local-servers'] as const,
-  updates: ['updates'] as const
+  updates: ['updates'] as const,
+  audit: (workspaceId: string | null, category: AuditCategory | null) => ['audit', workspaceId ?? '*', category ?? '*'] as const
 };
 
 const PAGE_SIZE = 100;
@@ -104,6 +105,21 @@ export const useMessages = (conversationId: string) =>
     getNextPageParam: (page) => (page.hasMore ? page.messages[0]?.id : undefined)
   });
 
+/** Activity log entries (one workspace's, or all), newest first, a page at a time. */
+export const useAudit = (workspaceId: string | null, category: AuditCategory | null) =>
+  useInfiniteQuery({
+    queryKey: keys.audit(workspaceId, category),
+    queryFn: ({ pageParam }): Promise<AuditPage> =>
+      api().audit.list({
+        limit: PAGE_SIZE,
+        ...(workspaceId && { workspaceId }),
+        ...(category && { category }),
+        ...(pageParam !== undefined && { beforeId: pageParam })
+      }),
+    initialPageParam: undefined as number | undefined,
+    getNextPageParam: (page) => (page.hasMore ? page.events.at(-1)?.id : undefined)
+  });
+
 /**
  * Puts a just-created item into the cached list before it is selected, so the selection never
  * points at an item the list doesn't contain yet (the event-driven refetch may still be running).
@@ -176,6 +192,9 @@ function applyEvent(client: QueryClient, event: AppEvent): void {
       break;
     case 'command.ended':
       client.setQueryData<LiveCommand[]>(keys.commands(event.conversationId), (list) => list?.filter((c) => c.id !== event.commandId));
+      break;
+    case 'audit.added':
+      void client.invalidateQueries({ queryKey: ['audit'] });
       break;
     case 'change_set.changed':
       void client.invalidateQueries({ queryKey: keys.changeSets(event.workspaceId) });

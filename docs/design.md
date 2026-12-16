@@ -44,7 +44,7 @@ locks.
 | `change_sets`, `file_changes` | See above: per-file before/after content and base hash |
 | `tasks` | Task board: title, status, assignee (agent or user) |
 | `conversation_summaries` | Compacted history for long conversations |
-| `audit_events` | Notable actions |
+| `audit_events` | The activity log: notable actions, append-only (see below) |
 
 ## Main-process services
 
@@ -187,3 +187,22 @@ Each phase ends with something that runs, with tests. Done: phases 1 to 6.
   killed.
 - Output streams into the card. The last 200,000 characters (with the first part) are kept on
   the step; the model gets up to 20,000, cut in the middle.
+
+### After phase 6: activity log
+
+- `audit_events` records notable actions, each with who did it (the user, or AgentDesk on
+  its own), a one-line summary and an optional detail (a command, a file list):
+  - commands: run (with the result), not allowed, not run because the changes conflicted;
+  - change sets: applied (by the user, automatically, or before a command; forced or not),
+    rejected, reverted;
+  - workspaces: added, renamed, approval mode changed, removed;
+  - agents: created, what they may do (file access, commands), other settings by name,
+    renamed, removed;
+  - providers: added, address, start command, API key saved or removed (never the key),
+    removed; local servers started.
+- Messages, conversations and tasks are not logged: they are visible where they are.
+- Entries are never changed or removed: triggers in the database refuse it, and there is no
+  API for it. They have no foreign keys and keep the workspace's name, so they outlive the
+  workspace. Details are cut at 8,000 characters; command output stays on the reply's step.
+- Shown in a workspace's Activity tab (its entries) and in Settings → Activity (all of them),
+  newest first, 100 at a time, filtered by kind.

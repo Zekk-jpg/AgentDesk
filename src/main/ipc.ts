@@ -6,6 +6,7 @@ import type { AgentRunner } from './services/agentRunner';
 import type { AgentService } from './services/agentService';
 import type { AppServices } from './services/appServices';
 import type { ChangeSetService } from './services/changeSetService';
+import type { AuditLog } from './services/auditLog';
 import type { CommandService } from './services/commandService';
 import { UserError } from './services/errors';
 import type { ProviderService } from './services/providerService';
@@ -20,6 +21,7 @@ export interface IpcDeps {
   runner: AgentRunner;
   changeSets: ChangeSetService;
   commands: CommandService;
+  audit: AuditLog;
   tasks: TaskService;
   updates: UpdateService;
   /** Whether a frame URL belongs to our own renderer (not a remote or injected page). */
@@ -87,7 +89,7 @@ function makeHandle(deps: IpcDeps) {
 
 export function registerIpc(deps: IpcDeps): void {
   const handle = makeHandle(deps);
-  const { services, providers, agents, runner, changeSets, commands, tasks } = deps;
+  const { services, providers, agents, runner, changeSets, commands, audit, tasks } = deps;
 
   handle(IpcChannel.appInfo, z.tuple([]), (): AppInfo => ({
     name: app.getName(),
@@ -226,6 +228,20 @@ export function registerIpc(deps: IpcDeps): void {
   handle(IpcChannel.commandsLive, z.tuple([id]), ([conversationId]) => commands.live(conversationId));
   handle(IpcChannel.commandsDecide, z.tuple([id, z.enum(['run', 'apply-and-run', 'deny'])]), ([commandId, decision]) =>
     commands.decide(commandId, decision)
+  );
+
+  // ---- activity log (read only: entries can't be changed or removed) ----
+  handle(
+    IpcChannel.auditList,
+    z.tuple([
+      z.object({
+        workspaceId: id.optional(),
+        category: z.enum(['commands', 'changes', 'workspaces', 'agents', 'providers']).optional(),
+        beforeId: z.number().int().positive().optional(),
+        limit: z.number().int().min(1).max(500).optional()
+      })
+    ]),
+    ([query]) => audit.list(query)
   );
 
   // ---- tasks ----

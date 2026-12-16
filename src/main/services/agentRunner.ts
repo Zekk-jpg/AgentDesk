@@ -23,6 +23,7 @@ import { WorkspaceRepository } from '../repositories/workspaceRepository';
 import { FileView } from '../workspace/fileView';
 import { PathError } from '../workspace/sandbox';
 import { parseMentions } from './agentService';
+import { AuditLog } from './auditLog';
 import type { ChangeSetService } from './changeSetService';
 import { clipMiddle, CommandService, type CommandResult } from './commandService';
 import { planContext, SUMMARY_SYSTEM, summaryInput, toTranscript, type ContextLimits } from './contextBuilder';
@@ -115,6 +116,7 @@ export class AgentRunner {
   private readonly summaries: SummaryRepository;
   private readonly limits: ContextLimits;
   readonly commands: CommandService;
+  private readonly audit: AuditLog;
   private closed = false;
 
   constructor(
@@ -138,6 +140,7 @@ export class AgentRunner {
     this.flushIntervalMs = options.flushIntervalMs ?? 80;
     this.limits = { messages: options.contextMessages ?? 50, chars: options.contextChars ?? 60_000 };
     this.commands = options.commands ?? new CommandService(events);
+    this.audit = new AuditLog(db, events);
   }
 
   /** Call once at startup: fails runs a previous session left unfinished. */
@@ -511,7 +514,17 @@ export class AgentRunner {
       },
       run.signal
     );
+    const log = (action: string, summary: string, extra = '') =>
+      this.audit.record({
+        workspaceId: run.conversation.workspaceId,
+        category: 'commands',
+        action,
+        actor: 'user',
+        summary,
+        detail: `$ ${input.command}${cwd ? `\n(in ${cwd})` : ''}${extra}`
+      });
     if (decision === 'deny') {
+      log('command.denied', `Did not allow @${run.agent.name} to run a command`);
       return {
         ok: false,
         content: 'The user did not allow this command, so it was not run. Do not try to get the same effect another way; continue without it, or ask the user.',
@@ -530,6 +543,7 @@ export class AgentRunner {
       if (!applied.ok) {
         this.commands.discard(id);
         const files = applied.conflicts.map((c) => `${c.path} (${c.reason})`).join(', ');
+        log('command.not_run', `@${run.agent.name}'s command was not run: its changes could not be applied`, `\n\nConflicts: ${files}`);
         return {
           ok: false,
           content: `Your file changes could not be applied, so the command was not run: ${files}. Your changes stay pending for the user to review.`,
@@ -543,7 +557,9 @@ export class AgentRunner {
     const result = await this.commands.execute(id, absoluteCwd, run.signal);
     // The command may have changed files: read unchanged ones from disk again.
     run.view().forgetUnchanged();
-    return describeCommand(input.command, cwd, input.timeoutSeconds, result, note);
+    const outcome = describeCommand(input.command, cwd, input.timeoutSeconds, result, note);
+    log('command.ran', `Ran a command for @${run.agent.name}: ${outcome.summary}`);
+    return outcome;
   }
 
   /** Saves the run's changes so far as the pending set and applies it; the run then starts a fresh view. */

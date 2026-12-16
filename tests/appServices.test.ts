@@ -36,7 +36,7 @@ describe('workspaces', () => {
     const ws = services.addWorkspace(folder('my-app'));
     expect(ws).toMatchObject({ name: 'my-app', rootPath: path.join(tmp, 'my-app'), approvalMode: 'approval' });
     expect(services.conversations.listByWorkspace(ws.id).map((c) => c.title)).toEqual([DEFAULT_CONVERSATION_TITLE]);
-    expect(events.events).toEqual([{ type: 'workspace.changed', workspaceId: ws.id }]);
+    expect(events.events.filter((e) => e.type !== 'audit.added')).toEqual([{ type: 'workspace.changed', workspaceId: ws.id }]);
   });
 
   it('returns the existing workspace when the same folder is added again', () => {
@@ -75,7 +75,7 @@ describe('workspaces', () => {
     expect(services.workspaces.list()).toEqual([]);
     expect(db.prepare('SELECT COUNT(*) AS n FROM messages').get()).toEqual({ n: 0 });
     expect(fs.readFileSync(path.join(dir, 'index.ts'), 'utf8')).toBe('export {}');
-    expect(events.events.at(-1)).toEqual({ type: 'workspace.removed', workspaceId: ws.id });
+    expect(events.events.filter((e) => e.type !== 'audit.added').at(-1)).toEqual({ type: 'workspace.removed', workspaceId: ws.id });
   });
 });
 

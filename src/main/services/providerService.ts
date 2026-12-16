@@ -3,6 +3,7 @@ import type { Db } from '../db/sqlite';
 import { ProviderError, type ChatProvider, type ProviderFactory } from '../providers';
 import { ProviderRepository, type ProviderRecord } from '../repositories/providerRepository';
 import { cleanName } from './appServices';
+import { AuditLog } from './auditLog';
 import { UserError } from './errors';
 import type { EventSink } from './events';
 import type { LocalServerManager } from './localServers';
@@ -56,6 +57,7 @@ function cleanApiKey(value: string): string {
 
 export class ProviderService {
   readonly repository: ProviderRepository;
+  private readonly audit: AuditLog;
 
   constructor(
     db: Db,
@@ -65,6 +67,11 @@ export class ProviderService {
     private readonly servers?: LocalServerManager
   ) {
     this.repository = new ProviderRepository(db);
+    this.audit = new AuditLog(db, events);
+  }
+
+  private record(action: string, summary: string, detail: string | null = null): void {
+    this.audit.record({ category: 'providers', action, actor: 'user', summary, detail });
   }
 
   private async withKeyFlag(record: ProviderRecord): Promise<Provider> {
@@ -102,6 +109,11 @@ export class ProviderService {
       }
     }
     this.events.emit({ type: 'providers.changed' });
+    this.record(
+      'provider.added',
+      `Added the provider ${name}${apiKey ? ' with an API key' : ''}`,
+      [baseUrl && `Address: ${baseUrl}`, startCommand && `Start command: ${startCommand}`].filter(Boolean).join('\n') || null
+    );
     return this.withKeyFlag(record);
   }
 
@@ -113,6 +125,14 @@ export class ProviderService {
       ...(changes.startCommand !== undefined && { startCommand: cleanStartCommand(existing.kind, changes.startCommand) })
     });
     this.events.emit({ type: 'providers.changed' });
+    if (existing.name !== record.name) this.record('provider.renamed', `Renamed the provider ${existing.name} to ${record.name}`);
+    if (existing.baseUrl !== record.baseUrl) {
+      this.record('provider.address', `Changed the address of ${record.name}`, record.baseUrl ?? '(default)');
+    }
+    if (existing.startCommand !== record.startCommand) {
+      if (record.startCommand) this.record('provider.start_command', `Set the start command of ${record.name}`, `$ ${record.startCommand}`);
+      else this.record('provider.start_command', `Removed the start command of ${record.name}`);
+    }
     return this.withKeyFlag(record);
   }
 
@@ -122,12 +142,16 @@ export class ProviderService {
     if (apiKey === null) await this.secrets.delete(providerSecretId(id));
     else await this.secrets.set(providerSecretId(id), cleanApiKey(apiKey));
     this.events.emit({ type: 'providers.changed' });
+    // Never the key itself.
+    this.record('provider.api_key', apiKey === null ? `Removed the API key of ${record.name}` : `Saved a new API key for ${record.name}`);
     return this.withKeyFlag(record);
   }
 
   /** Agents using this provider keep their settings but can't answer until given another one. */
   async remove(id: string): Promise<void> {
+    const record = this.repository.get(id);
     if (!this.repository.delete(id)) return;
+    if (record) this.record('provider.removed', `Removed the provider ${record.name}`);
     this.servers?.stop(id);
     await this.secrets.delete(providerSecretId(id));
     this.events.emit({ type: 'providers.changed' });

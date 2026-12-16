@@ -11,6 +11,7 @@ import { AgentRunner } from './services/agentRunner';
 import { AgentService } from './services/agentService';
 import { AppServices } from './services/appServices';
 import { ChangeSetService } from './services/changeSetService';
+import { AuditLog } from './services/auditLog';
 import { CommandService } from './services/commandService';
 import { LocalServerManager } from './services/localServers';
 import { ProviderService } from './services/providerService';
@@ -135,7 +136,17 @@ if (!app.requestSingleInstanceLock()) {
     const dataDir = app.getPath('userData');
     db = openDatabase(dataDir);
     const secrets = new SecretStore(path.join(dataDir, 'secrets.json'), electronEncryptor);
-    localServers = new LocalServerManager(broadcast);
+    const audit = new AuditLog(db, broadcast);
+    localServers = new LocalServerManager(broadcast, {
+      onStart: (target) =>
+        audit.record({
+          category: 'providers',
+          action: 'provider.server_started',
+          actor: 'app',
+          summary: `Started the local server of ${target.name}`,
+          detail: `$ ${target.startCommand}`
+        })
+    });
     const providers = new ProviderService(db, secrets, broadcast, createProvider, localServers);
     const agents = new AgentService(db, broadcast);
     const changeSets = new ChangeSetService(db, broadcast);
@@ -153,7 +164,7 @@ if (!app.requestSingleInstanceLock()) {
       unsupportedReason: updateUnsupportedReason()
     });
     updates.start();
-    registerIpc({ dataDir, services, providers, agents, runner: agentRunner, changeSets, commands, tasks, updates, isTrustedUrl });
+    registerIpc({ dataDir, services, providers, agents, runner: agentRunner, changeSets, commands, audit, tasks, updates, isTrustedUrl });
     providers.importLegacyKeys().catch((error: unknown) => console.error('[providers] importing saved keys failed:', error));
 
     createMainWindow();

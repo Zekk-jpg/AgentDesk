@@ -8,6 +8,7 @@ import { MessageRepository, type MessagePage } from '../repositories/messageRepo
 import { SummaryRepository } from '../repositories/summaryRepository';
 import { WorkspaceRepository } from '../repositories/workspaceRepository';
 import { checkImages, type ImageInput } from './attachments';
+import { AuditLog } from './auditLog';
 import { UserError } from './errors';
 import type { EventSink } from './events';
 
@@ -47,6 +48,7 @@ export class AppServices {
   readonly messages: MessageRepository;
   private readonly attachments: AttachmentRepository;
   private readonly summaries: SummaryRepository;
+  private readonly audit: AuditLog;
 
   constructor(
     private readonly db: Db,
@@ -58,6 +60,7 @@ export class AppServices {
     this.messages = new MessageRepository(db);
     this.attachments = new AttachmentRepository(db);
     this.summaries = new SummaryRepository(db);
+    this.audit = new AuditLog(db, events);
   }
 
   /** An attached image's bytes, for display. */
@@ -100,22 +103,53 @@ export class AppServices {
       return created;
     });
     this.events.emit({ type: 'workspace.changed', workspaceId: workspace.id });
+    this.audit.record({
+      workspaceId: workspace.id,
+      category: 'workspaces',
+      action: 'workspace.added',
+      actor: 'user',
+      summary: `Added the workspace ${workspace.name}`,
+      detail: workspace.rootPath
+    });
     return workspace;
   }
 
   updateWorkspace(id: string, changes: { name?: string; approvalMode?: ApprovalMode }): Workspace {
+    const before = this.workspaces.get(id);
     const workspace = this.workspaces.update(id, {
       ...changes,
       ...(changes.name !== undefined && { name: cleanName(changes.name, 'Workspace name') })
     });
     this.events.emit({ type: 'workspace.changed', workspaceId: id });
+    const record = (action: string, summary: string) =>
+      this.audit.record({ workspaceId: id, category: 'workspaces', action, actor: 'user', summary });
+    if (before && before.name !== workspace.name) record('workspace.renamed', `Renamed the workspace ${before.name} to ${workspace.name}`);
+    if (before && before.approvalMode !== workspace.approvalMode) {
+      record(
+        'workspace.approval_mode',
+        workspace.approvalMode === 'auto'
+          ? 'Set agent changes to be applied automatically'
+          : 'Set agent changes to wait for approval'
+      );
+    }
     return workspace;
   }
 
   /** Removes the workspace from the app. The folder and its files are never touched. */
   removeWorkspace(id: string): void {
+    const workspace = this.workspaces.get(id);
     this.hooks.beforeConversationsRemoved?.(this.conversations.listByWorkspace(id).map((c) => c.id));
-    if (this.workspaces.delete(id)) this.events.emit({ type: 'workspace.removed', workspaceId: id });
+    if (!this.workspaces.delete(id)) return;
+    this.events.emit({ type: 'workspace.removed', workspaceId: id });
+    this.audit.record({
+      workspaceId: id,
+      workspaceName: workspace?.name,
+      category: 'workspaces',
+      action: 'workspace.removed',
+      actor: 'user',
+      summary: `Removed the workspace${workspace ? ` ${workspace.name}` : ''} (its files were not touched)`,
+      detail: workspace?.rootPath ?? null
+    });
   }
 
   // ---- conversations -----------------------------------------------------------------------

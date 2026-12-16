@@ -16,6 +16,7 @@ describe('migrations', () => {
       'agents',
       'app_settings',
       'attachments',
+      'audit_events',
       'change_sets',
       'conversation_agents',
       'conversation_summaries',
@@ -24,6 +25,7 @@ describe('migrations', () => {
       'messages',
       'providers',
       'schema_migrations',
+      'sqlite_sequence', // from audit_events' AUTOINCREMENT
       'tasks',
       'tool_calls',
       'workspaces'

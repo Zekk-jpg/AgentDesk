@@ -10,6 +10,8 @@ import type {
   AppEvent,
   ApplyResult,
   ApprovalMode,
+  AuditCategory,
+  AuditEvent,
   ChangeSet,
   ChangeSetDetail,
   CommandDecision,
@@ -41,6 +43,20 @@ export interface AppInfo {
 
 export interface MessagePage {
   messages: Message[];
+  hasMore: boolean;
+}
+
+export interface AuditQuery {
+  /** Only this workspace's entries; leave out for every entry. */
+  workspaceId?: string;
+  category?: AuditCategory;
+  /** Entries older than this one (for the next page). */
+  beforeId?: number;
+  limit?: number;
+}
+
+export interface AuditPage {
+  events: AuditEvent[];
   hasMore: boolean;
 }
 
@@ -164,6 +180,10 @@ export interface AgentDeskApi {
     live(conversationId: string): Promise<LiveCommand[]>;
     decide(commandId: string, decision: CommandDecision): Promise<void>;
   };
+  audit: {
+    /** Activity log entries, newest first. */
+    list(query: AuditQuery): Promise<AuditPage>;
+  };
   /**
    * Agents' file changes. Pending sets are not on disk yet; applying checks that the files
    * are still as the agent saw them, and returns conflicts instead of overwriting.
@@ -227,6 +247,7 @@ export const IpcChannel = {
   runsCancelConversation: 'runs:cancel-conversation',
   commandsLive: 'commands:live',
   commandsDecide: 'commands:decide',
+  auditList: 'audit:list',
   tasksList: 'tasks:list',
   tasksCreate: 'tasks:create',
   tasksUpdate: 'tasks:update',

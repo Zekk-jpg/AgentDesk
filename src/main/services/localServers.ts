@@ -23,6 +23,8 @@ export interface LocalServerOptions {
   spawn?(command: string): ChildProcess;
   /** Stops a started server and the processes it started; for tests. */
   kill?(child: ChildProcess): void;
+  /** Called when a start command was run (for the activity log). */
+  onStart?(target: ServerTarget): void;
 }
 
 const LOG_LINES = 200;
@@ -94,7 +96,10 @@ export class LocalServerManager {
     this.probe = options.probe ?? httpProbe;
     this.spawnCommand = options.spawn ?? ((command) => shellSpawn(command));
     this.kill = options.kill ?? stopServer;
+    this.onStart = options.onStart;
   }
+
+  private readonly onStart: LocalServerOptions['onStart'];
 
   private server(id: string): Server {
     let server = this.servers.get(id);
@@ -179,6 +184,7 @@ export class LocalServerManager {
       return Promise.reject(new ProviderError(message));
     }
     server.child = child;
+    this.onStart?.(target);
     const append = (chunk: Buffer | string) => {
       for (const line of String(chunk).split(/\r?\n/)) if (line.trim()) server.log.push(line);
       if (server.log.length > LOG_LINES) server.log.splice(0, server.log.length - LOG_LINES);

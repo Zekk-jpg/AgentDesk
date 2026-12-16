@@ -64,6 +64,9 @@ const api: AgentDeskApi = {
     live: (conversationId) => invoke(IpcChannel.commandsLive, conversationId),
     decide: (commandId, decision) => invoke(IpcChannel.commandsDecide, commandId, decision)
   },
+  audit: {
+    list: (query) => invoke(IpcChannel.auditList, query)
+  },
   tasks: {
     list: (workspaceId) => invoke(IpcChannel.tasksList, workspaceId),
     create: (workspaceId, input) => invoke(IpcChannel.tasksCreate, workspaceId, input),

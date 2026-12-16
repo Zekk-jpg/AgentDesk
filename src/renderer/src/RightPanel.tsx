@@ -1,10 +1,11 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { ApprovalMode, Workspace } from '../../shared/domain';
+import { ActivityLog } from './ActivityLog';
 import { ChangesPanel } from './ChangesPanel';
 import { errorText, useChangeSets, useTasks } from './data';
 import { TasksPanel } from './TasksPanel';
 
-export type PanelTab = 'workspace' | 'changes' | 'tasks';
+export type PanelTab = 'workspace' | 'changes' | 'tasks' | 'activity';
 
 export function RightPanel({
   workspace,
@@ -28,7 +29,7 @@ export function RightPanel({
   return (
     <aside className="panel" aria-label="Details">
       <div className="tabs" role="tablist">
-        {(['workspace', 'changes', 'tasks'] as const).map((t) => (
+        {(['workspace', 'changes', 'tasks', 'activity'] as const).map((t) => (
           <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? 'tab active' : 'tab'} onClick={() => onTab(t)}>
             {t[0]!.toUpperCase() + t.slice(1)}
             {t === 'changes' && pending > 0 && (
@@ -48,6 +49,7 @@ export function RightPanel({
         {tab === 'workspace' && <WorkspaceDetails key={workspace.id} workspace={workspace} />}
         {tab === 'changes' && <ChangesPanel workspace={workspace} openId={openChangeSetId} onOpen={onOpenChangeSet} />}
         {tab === 'tasks' && <TasksPanel workspace={workspace} conversationId={conversationId} />}
+        {tab === 'activity' && <ActivityLog key={workspace.id} workspaceId={workspace.id} categories={['commands', 'changes', 'workspaces']} />}
       </div>
     </aside>
   );

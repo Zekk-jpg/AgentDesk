@@ -3,6 +3,7 @@ import type { Db } from '../db/sqlite';
 import { AgentRepository, type AgentFields } from '../repositories/agentRepository';
 import { ConversationRepository } from '../repositories/conversationRepository';
 import { ProviderRepository } from '../repositories/providerRepository';
+import { AuditLog } from './auditLog';
 import { UserError } from './errors';
 import type { EventSink } from './events';
 
@@ -32,8 +33,23 @@ export function parseMentions(text: string): string[] {
   return names;
 }
 
+/** What an agent may do, in words: "can read and change files, can ask to run commands". */
+export function describeAccess(agent: Pick<AgentFields, 'toolAccess' | 'canRunCommands'>): string {
+  const files = { none: 'no file access', read: 'can read files', write: 'can read and change files' }[agent.toolAccess];
+  return agent.toolAccess === 'write' && agent.canRunCommands ? `${files}, can ask to run commands` : files;
+}
+
+const FIELD_NAMES: Partial<Record<keyof AgentFields, string>> = {
+  description: 'description',
+  systemPrompt: 'instructions',
+  providerId: 'provider',
+  model: 'model',
+  maxSteps: 'step limit'
+};
+
 export class AgentService {
   readonly agents: AgentRepository;
+  private readonly audit: AuditLog;
   private readonly conversations: ConversationRepository;
   private readonly providers: ProviderRepository;
 
@@ -44,6 +60,11 @@ export class AgentService {
     this.agents = new AgentRepository(db);
     this.conversations = new ConversationRepository(db);
     this.providers = new ProviderRepository(db);
+    this.audit = new AuditLog(db, events);
+  }
+
+  private record(action: string, summary: string, detail: string | null = null): void {
+    this.audit.record({ category: 'agents', action, actor: 'user', summary, detail });
   }
 
   private validate(fields: Partial<AgentFields>, selfId?: string): Partial<AgentFields> {
@@ -105,20 +126,36 @@ export class AgentService {
     if (!valid.providerId) throw new UserError('Choose a provider.');
     const agent = this.agents.create(valid);
     this.events.emit({ type: 'agents.changed' });
+    this.record('agent.created', `Created @${agent.name}: ${describeAccess(agent)}`, `Model: ${agent.model}`);
     return agent;
   }
 
   update(id: string, changes: Partial<AgentFields>): Agent {
-    if (!this.agents.get(id)) throw new UserError('Agent not found.');
+    const before = this.agents.get(id);
+    if (!before) throw new UserError('Agent not found.');
     const agent = this.agents.update(id, this.validate(changes, id));
     this.events.emit({ type: 'agents.changed' });
+    if (describeAccess(before) !== describeAccess(agent)) {
+      this.record('agent.access', `Changed what @${agent.name} may do: ${describeAccess(agent)}`, `Before: ${describeAccess(before)}`);
+    }
+    if (before.name !== agent.name) this.record('agent.renamed', `Renamed @${before.name} to @${agent.name}`);
+    const changed = (Object.keys(FIELD_NAMES) as (keyof AgentFields)[]).filter((key) => before[key] !== agent[key]);
+    if (changed.length) {
+      this.record(
+        'agent.changed',
+        `Changed @${agent.name}'s ${changed.map((key) => FIELD_NAMES[key]).join(', ')}`,
+        changed.includes('model') ? `Model: ${agent.model}` : null
+      );
+    }
     return agent;
   }
 
   /** Removes the agent from every conversation; its past messages stay, under its old name. */
   remove(id: string): void {
     const conversationIds = this.agents.conversationsOf(id);
+    const agent = this.agents.get(id);
     if (!this.agents.delete(id)) return;
+    if (agent) this.record('agent.removed', `Removed @${agent.name}`);
     this.events.emit({ type: 'agents.changed' });
     for (const conversationId of conversationIds) {
       this.events.emit({ type: 'conversation.agents.changed', conversationId });

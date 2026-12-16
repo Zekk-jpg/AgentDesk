@@ -3,6 +3,7 @@ import { transaction, type Db } from '../db/sqlite';
 import { ChangeSetRepository, type FileChangeRecord } from '../repositories/changeSetRepository';
 import { WorkspaceRepository } from '../repositories/workspaceRepository';
 import { Sandbox, sha256 } from '../workspace/sandbox';
+import { AuditLog, plural } from './auditLog';
 import { UserError } from './errors';
 import type { EventSink } from './events';
 
@@ -13,6 +14,7 @@ import type { EventSink } from './events';
 export class ChangeSetService {
   readonly repository: ChangeSetRepository;
   private readonly workspaces: WorkspaceRepository;
+  private readonly audit: AuditLog;
   /**
    * Whether an agent is working in a conversation. Its run builds on the conversation's
    * pending set, so that set can't be applied or rejected until the run ends.
@@ -25,6 +27,7 @@ export class ChangeSetService {
   ) {
     this.repository = new ChangeSetRepository(db);
     this.workspaces = new WorkspaceRepository(db);
+    this.audit = new AuditLog(db, events);
   }
 
   list(workspaceId: string): ChangeSet[] {
@@ -82,10 +85,11 @@ export class ChangeSetService {
   apply(id: string, options: { force?: boolean } = {}): ApplyResult {
     const set = this.requireStatus(id, 'pending', 'Only pending changes can be applied.');
     this.requireIdle(set);
-    return this.applyNow(set, options.force ?? false);
+    return this.applyNow(set, options.force ?? false, 'user');
   }
 
-  private applyNow(set: ChangeSet, force: boolean): ApplyResult {
+  /** `how`: the user applied it, auto mode did, or the user chose to before a command ran. */
+  private applyNow(set: ChangeSet, force: boolean, how: 'user' | 'auto' | 'command'): ApplyResult {
     const id = set.id;
     const sandbox = this.sandboxFor(set.workspaceId);
     const files = this.repository.files(id);
@@ -98,6 +102,8 @@ export class ChangeSetService {
     );
     this.repository.setStatus(id, 'applied');
     this.emit(set.workspaceId, id);
+    const suffix = { user: '', auto: ' automatically', command: ' before running a command' }[how];
+    this.record(set, 'changes.applied', how === 'auto' ? 'app' : 'user', `Applied ${this.whose(set)} to ${plural(files.length, 'file')}${suffix}`, force);
     return { ok: true };
   }
 
@@ -106,6 +112,7 @@ export class ChangeSetService {
     this.requireIdle(set);
     this.repository.setStatus(id, 'rejected');
     this.emit(set.workspaceId, id);
+    this.record(set, 'changes.rejected', 'user', `Rejected ${this.whose(set)} to ${plural(set.files.length, 'file')}`);
   }
 
   /** Puts files back as they were before an applied set, unless they were changed since. */
@@ -120,6 +127,7 @@ export class ChangeSetService {
     this.writeAll(sandbox, files.map((f) => ({ path: f.path, content: f.before })));
     this.repository.setStatus(id, 'reverted');
     this.emit(set.workspaceId, id);
+    this.record(set, 'changes.reverted', 'user', `Reverted ${this.whose(set)} to ${plural(files.length, 'file')}`, options.force ?? false);
     return { ok: true };
   }
 
@@ -128,7 +136,7 @@ export class ChangeSetService {
    * conflict. The run calling this is the one that built the set, so it is not "busy".
    */
   autoApply(id: string): ApplyResult {
-    const result = this.applyNow(this.requireStatus(id, 'pending', 'Only pending changes can be applied.'), false);
+    const result = this.applyNow(this.requireStatus(id, 'pending', 'Only pending changes can be applied.'), false, 'auto');
     if (!result.ok) {
       const set = this.repository.get(id)!;
       this.repository.setNote(id, `Not applied automatically: ${result.conflicts.length} file(s) changed on disk in the meantime.`);
@@ -142,7 +150,23 @@ export class ChangeSetService {
    * before a command runs). Conflicts leave it pending and are returned.
    */
   applyForRun(id: string): ApplyResult {
-    return this.applyNow(this.requireStatus(id, 'pending', 'Only pending changes can be applied.'), false);
+    return this.applyNow(this.requireStatus(id, 'pending', 'Only pending changes can be applied.'), false, 'command');
+  }
+
+  private whose(set: ChangeSet): string {
+    return set.agentName ? `@${set.agentName}'s changes` : 'changes';
+  }
+
+  /** One activity log entry for a set; the detail lists its files. */
+  private record(set: ChangeSet, action: string, actor: 'user' | 'app', summary: string, forced = false): void {
+    this.audit.record({
+      workspaceId: set.workspaceId,
+      category: 'changes',
+      action,
+      actor,
+      summary: forced ? `${summary}, overwriting files changed on disk` : summary,
+      detail: set.files.map((f) => `${f.kind.padEnd(6)} ${f.path}`).join('\n')
+    });
   }
 
   private requireStatus(id: string, status: ChangeSet['status'], message: string): ChangeSet {

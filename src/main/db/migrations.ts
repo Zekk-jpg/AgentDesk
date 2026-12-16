@@ -250,6 +250,33 @@ export const migrations: readonly Migration[] = [
       -- What a command printed (run_command only), so the user can read it later.
       ALTER TABLE tool_calls ADD COLUMN output TEXT;
     `
+  },
+  {
+    id: 8,
+    name: 'audit_events',
+    sql: `
+      -- The activity log: notable actions (commands run, changes applied, settings that widen
+      -- what agents may do). No foreign keys: entries outlive the workspace they mention.
+      CREATE TABLE audit_events (
+        id             INTEGER PRIMARY KEY AUTOINCREMENT,
+        created_at     TEXT NOT NULL,
+        workspace_id   TEXT,
+        workspace_name TEXT,
+        category       TEXT NOT NULL,
+        action         TEXT NOT NULL,
+        actor          TEXT NOT NULL CHECK (actor IN ('user', 'app')),
+        summary        TEXT NOT NULL,
+        detail         TEXT
+      );
+      CREATE INDEX audit_events_by_workspace ON audit_events (workspace_id, id);
+      CREATE INDEX audit_events_by_category ON audit_events (category, id);
+
+      -- Entries are written once and never changed or removed.
+      CREATE TRIGGER audit_events_no_update BEFORE UPDATE ON audit_events
+      BEGIN SELECT RAISE(ABORT, 'The activity log cannot be changed.'); END;
+      CREATE TRIGGER audit_events_no_delete BEFORE DELETE ON audit_events
+      BEGIN SELECT RAISE(ABORT, 'The activity log cannot be changed.'); END;
+    `
   }
 ];
 

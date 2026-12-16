@@ -26,8 +26,11 @@ let spawned: { command: string; child: FakeChild }[];
 let killed: FakeChild[];
 let manager: LocalServerManager;
 
+let started: string[];
+
 function make(options: { startTimeoutMs?: number } = {}) {
   manager = new LocalServerManager(events, {
+    onStart: (t) => started.push(t.startCommand!),
     pollIntervalMs: 5,
     startTimeoutMs: options.startTimeoutMs ?? 2_000,
     probe: async () => up,
@@ -51,6 +54,7 @@ beforeEach(() => {
   up = false;
   spawned = [];
   killed = [];
+  started = [];
   make();
 });
 
@@ -59,6 +63,7 @@ describe('LocalServerManager', () => {
     up = true;
     await manager.ensureRunning(target);
     expect(spawned).toEqual([]);
+    expect(started).toEqual([]);
     expect(await manager.status(target)).toEqual({ providerId: 'p1', state: 'running', ownedByApp: false, error: null });
   });
 
@@ -67,6 +72,7 @@ describe('LocalServerManager', () => {
     const second = manager.ensureRunning(target); // a second agent waits for the same start
     await new Promise((r) => setTimeout(r, 20));
     expect(spawned.map((s) => s.command)).toEqual(['ollama serve']);
+    expect(started).toEqual(['ollama serve']); // reported once, for the activity log
     spawned[0]!.child.stdout.write('listening on 11434\n');
     up = true;
     await Promise.all([waiting, second]);

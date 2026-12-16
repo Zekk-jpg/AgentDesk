@@ -9,6 +9,7 @@ import { createProvider, ProviderError, type ChatProvider, type ChatRequest, typ
 import { AgentRunner } from '../src/main/services/agentRunner';
 import { AgentService, parseMentions } from '../src/main/services/agentService';
 import { AppServices, UserError } from '../src/main/services/appServices';
+import { AuditLog } from '../src/main/services/auditLog';
 import { ChangeSetService } from '../src/main/services/changeSetService';
 import { TaskService } from '../src/main/services/taskService';
 import { RecordingEventSink } from '../src/main/services/events';
@@ -535,6 +536,14 @@ describe('running commands', () => {
     runner.commands.decide(id, decision);
   }
 
+  /** Activity log entries about commands and changes, oldest first. */
+  const activity = () =>
+    new AuditLog(db, events)
+      .list({ limit: 500 })
+      .events.filter((e) => e.category === 'commands' || e.category === 'changes')
+      .reverse()
+      .map((e) => [e.action, e.summary, e.detail]);
+
   /** The tool results the model got back in its last request. */
   const lastResults = () => (fake.requests.at(-1)!.messages.at(-1) as { results: { content: string; isError: boolean }[] }).results;
 
@@ -586,6 +595,7 @@ describe('running commands', () => {
     expect(step).toMatchObject({ name: 'run_command', status: 'error', detail: expect.stringContaining('exit code 1') });
     expect(step!.output).toContain('tests passed');
     expect(runner.commands.live(conversationId)).toEqual([]);
+    expect(activity()).toEqual([['command.ran', expect.stringMatching(/^Ran a command for @coder: exit code 1 · /), expect.stringContaining('$ "')]]);
   });
 
   it('does not run a command the user denies', async () => {
@@ -597,6 +607,7 @@ describe('running commands', () => {
     expect(onDisk('ran.txt')).toBeNull();
     expect(lastResults()[0]).toMatchObject({ isError: true, content: expect.stringContaining('did not allow') });
     expect(runner.steps(agentMessages()[0]!.runId!)[0]).toMatchObject({ status: 'error', detail: 'not allowed by the user', output: null });
+    expect(activity()).toEqual([['command.denied', 'Did not allow @coder to run a command', expect.stringContaining("writeFileSync('ran.txt'")]]);
   });
 
   it('can apply the changes so far before running, and collects later changes in a new set', async () => {
@@ -625,6 +636,10 @@ describe('running commands', () => {
     // The reply links the set still waiting for review.
     expect(changeSets.get(agentMessages()[0]!.changeSetId!).files.map((f) => f.path)).toEqual(['b.txt']);
     expect(onDisk('b.txt')).toBeNull();
+    expect(activity().map(([action, summary]) => [action, summary])).toEqual([
+      ['changes.applied', "Applied @coder's changes to 1 file before running a command"],
+      ['command.ran', expect.stringMatching(/^Ran a command for @coder: exit code 0 · /)]
+    ]);
   });
 
   it('links the applied set when nothing changed after the command', async () => {
@@ -666,6 +681,9 @@ describe('running commands', () => {
     expect(onDisk('a.txt')).toBe('edited by the user meanwhile');
     expect(lastResults()[0]!.content).toContain('could not be applied');
     expect(changeSets.get(agentMessages()[0]!.changeSetId!)).toMatchObject({ status: 'pending' });
+    expect(activity()).toEqual([
+      ['command.not_run', "@coder's command was not run: its changes could not be applied", expect.stringContaining('Conflicts: a.txt')]
+    ]);
   });
 
   it('reads files a command changed from disk again', async () => {
@@ -697,6 +715,8 @@ describe('running commands', () => {
     expect(results[0]).toContain('outside the project');
     expect(results[1]).toContain('is not a folder');
     expect(results[2]).toContain(`${path.sep}pkg`);
+    // Commands refused before asking are not in the log; the one that ran says where.
+    expect(activity()).toEqual([['command.ran', expect.any(String), expect.stringContaining('\n(in pkg)')]]);
   });
 
   it('stops waiting for approval when the reply is stopped', async () => {

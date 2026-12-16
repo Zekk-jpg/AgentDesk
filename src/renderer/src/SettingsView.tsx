@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { AppInfo } from '../../shared/api';
 import type { UpdateState } from '../../shared/domain';
 import { errorText, useUpdates } from './data';
+import { ActivityLog } from './ActivityLog';
 import { AgentsSettings } from './AgentsSettings';
 import { ProvidersSettings } from './ProvidersSettings';
 
@@ -13,6 +14,14 @@ export function SettingsView() {
       <h1>Settings</h1>
       <ProvidersSettings />
       <AgentsSettings />
+      <section className="card" aria-labelledby="activity-heading">
+        <h2 id="activity-heading">Activity</h2>
+        <p className="muted small">
+          Commands agents ran, changes applied and settings that changed what agents may do, in every workspace. Entries can't be
+          changed or removed.
+        </p>
+        <ActivityLog workspaceId={null} categories={['commands', 'changes', 'workspaces', 'agents', 'providers']} />
+      </section>
       <SystemInfo />
     </div>
   );
