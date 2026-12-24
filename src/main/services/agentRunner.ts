@@ -601,6 +601,8 @@ export class AgentRunner {
         const sandbox = this.changeSets.sandboxFor(conversation.workspaceId);
         const ctx: ToolContext = {
           view: new FileView(sandbox, this.changeSets.pendingFiles(conversation.id)),
+          // Looked up at every call: another department may finish meanwhile.
+          waiting: () => this.changeSets.waitingElsewhere(conversation.workspaceId, conversation.id),
           tasks: this.taskService.forAgent(conversation.workspaceId, conversation.id, agent, (task) => assigned.add(task.id)),
           team: this.teamFor(conversation)
         };
@@ -981,10 +983,14 @@ export class AgentRunner {
         'You can read, search and change the project with your tools. Paths are relative to the project root.',
         auto
           ? 'Your file changes are applied to the project when you finish your reply; the user can undo them.'
-          : 'Your file changes are not written to disk right away: they are collected and shown to the user, who approves or rejects them. Until then you see your own changes when you read the files, but other departments do not.',
+          : 'Your file changes are not written to disk right away: they are collected and shown to the user, who approves or rejects them. Until then you see your own changes when you read the files, and other departments can read them as waiting for approval.',
         'Read a file before you change it, prefer edit_file for small changes, and keep changes focused on the request.',
         'At the end, say briefly what you changed.'
       ].join(' ');
+    }
+    if (hasTools) {
+      fileLine +=
+        ' Files other departments changed that still wait for approval are marked so in list_files, read_file and search_files. They are not in the project yet and the user may reject them: rely on them for planning, but leave changing them to that department.';
     }
     const lines = [
       ...workplaceLines({

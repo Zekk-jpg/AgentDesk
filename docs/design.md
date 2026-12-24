@@ -230,7 +230,10 @@ Each phase ends with something that runs, with tests. Done: phases 1 to 6.
     more call, and nothing more starts. The last call can still take it slightly over.
   - of a chat that goes along to another department (0: only the message).
 - `read_department` lets an agent read the latest messages of another department of the
-  workspace. File changes that aren't applied yet stay visible only in their own department.
+  workspace. File changes that aren't applied yet
+  can be read by other departments too: the file tools mark them as waiting for approval. They
+  are never mixed into another department's view, so its changes don't build on something the
+  user may still reject; changing the same file as another department gives the agent a warning.
 - The sidebar marks departments that are working or wait for approval; "Stop all agents" in the
   Workspace tab stops every reply of the workspace and what would have followed.
 

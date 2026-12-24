@@ -112,6 +112,23 @@ export class ChangeSetRepository {
     return row ? this.get(String(row.id)) : null;
   }
 
+  /** Files of the pending sets of a workspace's other conversations, the newest set first. */
+  pendingElsewhere(workspaceId: string, conversationId: string): { department: string; path: string; before: string | null; after: string | null }[] {
+    return this.db
+      .prepare(
+        `SELECT c.title, f.path, f.before_content, f.after_content
+         FROM change_sets s JOIN conversations c ON c.id = s.conversation_id JOIN file_changes f ON f.change_set_id = s.id
+         WHERE s.workspace_id = ? AND s.conversation_id <> ? AND s.status = 'pending' ORDER BY s.updated_at DESC, s.rowid DESC, f.path`
+      )
+      .all(workspaceId, conversationId)
+      .map((r) => ({
+        department: String(r.title),
+        path: String(r.path),
+        before: r.before_content as string | null,
+        after: r.after_content as string | null
+      }));
+  }
+
   create(input: { workspaceId: string; conversationId: string; agentId: string; agentName: string }): string {
     const id = newId();
     const now = nowIso();

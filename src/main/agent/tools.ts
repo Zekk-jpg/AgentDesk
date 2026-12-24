@@ -1,6 +1,7 @@
 import { z } from 'zod';
-import type { Task, ToolAccess } from '../../shared/domain';
+import type { FileChangeKind, Task, ToolAccess } from '../../shared/domain';
 import type { ToolSpec } from '../providers';
+import { sameTitle } from '../services/addresses';
 import { formatLocal } from '../services/clock';
 import { UserError } from '../services/errors';
 import { shellName } from '../services/processes';
@@ -19,9 +20,20 @@ export interface TeamAccess {
   read(department: string, messages: number): { title: string; text: string; count: number };
 }
 
+/** A file another department changed, which waits for the user's approval. */
+export interface WaitingFile {
+  department: string;
+  path: string;
+  /** Null: the department deletes the file. */
+  content: string | null;
+  kind: FileChangeKind;
+}
+
 /** What a tool works on. */
 export interface ToolContext {
   view: FileView;
+  /** Other departments' unapproved files. They can be read, but are never mixed into the view. */
+  waiting?(): WaitingFile[];
   /** The workspace task board; absent where tasks aren't available. */
   tasks?: AgentTaskAccess;
   team?: TeamAccess;
@@ -64,6 +76,30 @@ const path = z.string().describe('Path relative to the project root, using "/".'
 
 const ok = (content: string, summary: string): ToolOutcome => ({ ok: true, content, summary });
 
+const MAX_WAITING = 50;
+const WAITS = { create: 'new', modify: 'changed', delete: 'deleted' } as const;
+const key = (p: string) => (process.platform === 'linux' ? p : p.toLowerCase());
+
+/** Other departments' unapproved files at a path: the file itself, or everything in a folder. */
+function waitingAt(ctx: ToolContext, input: string): WaitingFile[] {
+  const all = ctx.waiting?.() ?? [];
+  if (all.length === 0) return all;
+  const at = key(ctx.view.sandbox.normalize(input));
+  return all.filter((w) => at === '' || key(w.path) === at || key(w.path).startsWith(`${at}/`));
+}
+
+const versionsOf = (ctx: ToolContext, input: string): WaitingFile[] => {
+  const at = key(ctx.view.sandbox.normalize(input));
+  return waitingAt(ctx, input).filter((w) => key(w.path) === at);
+};
+
+/** Warns an agent that changes a file another department has an unapproved change to. */
+function clash(ctx: ToolContext, input: string): string {
+  const others = [...new Set(versionsOf(ctx, input).map((w) => `#${w.department}`))];
+  if (others.length === 0) return '';
+  return `\nNote: ${others.join(', ')} also changed this file and waits for approval. Only one of the versions can be applied as it is, so agree with them or tell the user.`;
+}
+
 const listFiles = define({
   name: 'list_files',
   description:
@@ -74,11 +110,27 @@ const listFiles = define({
   }),
   group: 'files-read',
   target: (i) => `${i.path}${i.recursive ? ' (recursive)' : ''}`,
-  run({ view }, input) {
-    const { entries, truncated } = view.list(input.path, input.recursive, MAX_LIST);
-    if (entries.length === 0) return ok('(empty folder)', 'empty');
+  run(ctx, input) {
+    const waiting = waitingAt(ctx, input.path);
+    const more = waiting.length > MAX_WAITING ? `\n(and ${waiting.length - MAX_WAITING} more)` : '';
+    const theirs = waiting.length
+      ? `Waiting for approval in other departments, not in the project yet:\n${waiting
+          .slice(0, MAX_WAITING)
+          .map((w) => `${w.path} (#${w.department}, ${WAITS[w.kind]})`)
+          .join('\n')}${more}`
+      : '';
+    let listed: ReturnType<FileView['list']>;
+    try {
+      listed = ctx.view.list(input.path, input.recursive, MAX_LIST);
+    } catch (error) {
+      // The folder may exist only in what another department wants to add.
+      if (theirs && error instanceof PathError) return ok(theirs, `${waiting.length} waiting for approval`);
+      throw error;
+    }
+    const { entries, truncated } = listed;
     const note = truncated ? `\n(only the first ${MAX_LIST} entries are shown; list a subfolder for more)` : '';
-    return ok(entries.join('\n') + note, `${entries.length} entries`);
+    const own = entries.length ? entries.join('\n') + note : '(empty folder)';
+    return ok(theirs ? `${own}\n\n${theirs}` : own, entries.length ? `${entries.length} entries` : 'empty');
   }
 });
 
@@ -87,14 +139,29 @@ const readFile = define({
   description: 'Read a text file. Long files can be read in parts with start_line and line_count.',
   schema: z.object({
     path,
+    department: z.string().optional().describe("Read this department's version that still waits for the user's approval."),
     start_line: z.number().int().min(1).default(1).describe('First line to return (1-based).'),
     line_count: z.number().int().min(1).max(MAX_READ_LINES).default(MAX_READ_LINES)
   }),
   group: 'files-read',
-  target: (i) => (i.start_line > 1 ? `${i.path}:${i.start_line}` : i.path),
-  run({ view }, input) {
-    const content = view.read(input.path);
-    if (content === null) throw new PathError(`"${input.path}" does not exist.`);
+  target: (i) => `${i.path}${i.start_line > 1 ? `:${i.start_line}` : ''}${i.department ? ` (#${i.department.replace(/^#/, '')})` : ''}`,
+  run(ctx, input) {
+    const others = versionsOf(ctx, input.path);
+    const wanted = input.department?.replace(/^#/, '').trim();
+    let content = wanted ? null : ctx.view.read(input.path);
+    let head = '';
+    if (content === null) {
+      const theirs = wanted ? others.find((w) => sameTitle(w.department, wanted)) : others.find((w) => w.content !== null);
+      if (theirs?.content === null) throw new PathError(`#${theirs.department} wants to delete "${input.path}"; that waits for approval.`);
+      if (!theirs) throw new PathError(wanted ? `#${wanted} has no version of "${input.path}" waiting for approval.` : `"${input.path}" does not exist.`);
+      content = theirs.content;
+      head = `(The version of #${theirs.department}, which waits for the user's approval and is not in the project yet.)\n`;
+    } else {
+      const different = others.filter((w) => w.content !== content);
+      if (different.length) {
+        head = `(Also waiting for approval: ${different.map((w) => `#${w.department} ${w.content === null ? 'deletes this file' : 'has another version, read it with department'}`).join('; ')}. Below is the project's version with your own changes.)\n`;
+      }
+    }
     const lines = content.split('\n');
     const from = input.start_line - 1;
     if (from >= lines.length && lines.length > 0 && content !== '') {
@@ -108,7 +175,7 @@ const readFile = define({
     }
     const shownTo = from + part.split('\n').length;
     const note = cut ? `\n\n(showing lines ${from + 1}-${shownTo} of ${lines.length}; read more with start_line=${shownTo + 1})` : '';
-    return ok(part + note, `${lines.length} lines`);
+    return ok(head + part + note, `${lines.length} lines`);
   }
 });
 
@@ -122,7 +189,7 @@ const searchFiles = define({
   }),
   group: 'files-read',
   target: (i) => `"${i.query}"${i.path && i.path !== '.' ? ` in ${i.path}` : ''}`,
-  run({ view }, input) {
+  run(ctx, input) {
     let test: (line: string) => boolean;
     if (input.regex) {
       let re: RegExp;
@@ -138,7 +205,16 @@ const searchFiles = define({
     }
     const matches: string[] = [];
     let files = 0;
-    outer: for (const file of view.files(input.path)) {
+    const waiting = waitingAt(ctx, input.path);
+    const sources = function* () {
+      try {
+        yield* ctx.view.files(input.path);
+      } catch (error) {
+        if (!(error instanceof PathError && waiting.length)) throw error;
+      }
+      for (const w of waiting) if (w.content !== null) yield { path: `${w.path} (#${w.department}, waiting for approval)`, content: w.content };
+    };
+    outer: for (const file of sources()) {
       let hit = false;
       const lines = file.content.split('\n');
       for (let i = 0; i < lines.length; i++) {
@@ -163,10 +239,10 @@ const writeFile = define({
   schema: z.object({ path, content: z.string() }),
   group: 'files-write',
   target: (i) => i.path,
-  run({ view }, input) {
-    const { created } = view.write(input.path, input.content);
+  run(ctx, input) {
+    const { created } = ctx.view.write(input.path, input.content);
     const lines = input.content.split('\n').length;
-    return ok(`${created ? 'Created' : 'Replaced'} ${input.path} (${lines} lines).`, `${created ? 'created' : 'replaced'}, ${lines} lines`);
+    return ok(`${created ? 'Created' : 'Replaced'} ${input.path} (${lines} lines).${clash(ctx, input.path)}`, `${created ? 'created' : 'replaced'}, ${lines} lines`);
   }
 });
 
@@ -182,9 +258,14 @@ const editFile = define({
   }),
   group: 'files-write',
   target: (i) => i.path,
-  run({ view }, input) {
+  run(ctx, input) {
+    const { view } = ctx;
     const content = view.read(input.path);
-    if (content === null) throw new PathError(`"${input.path}" does not exist; use write_file to create it.`);
+    if (content === null) {
+      const theirs = versionsOf(ctx, input.path).find((w) => w.content !== null);
+      if (theirs) throw new PathError(`"${input.path}" is not in the project yet: it waits for approval in #${theirs.department}. Ask that department to change it.`);
+      throw new PathError(`"${input.path}" does not exist; use write_file to create it.`);
+    }
     let oldText = input.old_text;
     let newText = input.new_text;
     // Models usually send '\n'; keep the file's Windows line endings working.
@@ -198,7 +279,7 @@ const editFile = define({
       throw new PathError(`old_text occurs ${count} times; add surrounding lines to make it unique, or set replace_all.`);
     }
     view.write(input.path, input.replace_all ? content.split(oldText).join(newText) : content.replace(oldText, () => newText));
-    return ok(`Edited ${input.path} (${count} replacement${count === 1 ? '' : 's'}).`, `${count} replacement${count === 1 ? '' : 's'}`);
+    return ok(`Edited ${input.path} (${count} replacement${count === 1 ? '' : 's'}).${clash(ctx, input.path)}`, `${count} replacement${count === 1 ? '' : 's'}`);
   }
 });
 
@@ -208,9 +289,9 @@ const deleteFile = define({
   schema: z.object({ path }),
   group: 'files-write',
   target: (i) => i.path,
-  run({ view }, input) {
-    view.delete(input.path);
-    return ok(`Deleted ${input.path}.`, 'deleted');
+  run(ctx, input) {
+    ctx.view.delete(input.path);
+    return ok(`Deleted ${input.path}.${clash(ctx, input.path)}`, 'deleted');
   }
 });
 

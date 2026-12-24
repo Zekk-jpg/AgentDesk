@@ -1,6 +1,7 @@
 import type { ApplyResult, ChangeSet, ChangeSetDetail, Conflict } from '../../shared/domain';
 import { transaction, type Db } from '../db/sqlite';
-import { ChangeSetRepository, type FileChangeRecord } from '../repositories/changeSetRepository';
+import type { WaitingFile } from '../agent/tools';
+import { ChangeSetRepository, kindOf, type FileChangeRecord } from '../repositories/changeSetRepository';
 import { WorkspaceRepository } from '../repositories/workspaceRepository';
 import { Sandbox, sha256 } from '../workspace/sandbox';
 import { AuditLog, plural } from './auditLog';
@@ -44,6 +45,11 @@ export class ChangeSetService {
   pendingFiles(conversationId: string): FileChangeRecord[] {
     const pending = this.repository.pendingForConversation(conversationId);
     return pending ? this.repository.files(pending.id) : [];
+  }
+
+  /** What other departments changed and the user hasn't approved yet, for agents to read. */
+  waitingElsewhere(workspaceId: string, conversationId: string): WaitingFile[] {
+    return this.repository.pendingElsewhere(workspaceId, conversationId).map((f) => ({ department: f.department, path: f.path, content: f.after, kind: kindOf(f) }));
   }
 
   sandboxFor(workspaceId: string): Sandbox {

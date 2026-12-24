@@ -1553,4 +1553,58 @@ describe('departments working together', () => {
     expect(agentMessages()[0]).toMatchObject({ status: 'complete', content: 'Summary.' });
     expect(room(general).at(-1)).toContain('the agents stopped here');
   });
+
+  it("shows other departments' unapproved files as waiting, without mixing them in", async () => {
+    const root = app.workspaces.list()[0]!.rootPath;
+    fs.writeFileSync(path.join(root, 'shared.txt'), 'old line\n');
+    const use = (...calls: [string, object][]): Script => async (request, n) => {
+      if (n === 1) return { stopReason: 'tool_use', toolCalls: calls.map(([name, input], i) => ({ id: `c${i}`, name, input })) };
+      request.onText('ok');
+      return { stopReason: 'end' };
+    };
+    const results = () => (fake.requests[1]!.messages.at(-1) as { results: { content: string }[] }).results.map((r) => r.content);
+    conversationId = backend;
+    fake.script = use(['write_file', { path: 'docs/api.md', content: 'GET /todos' }], ['write_file', { path: 'shared.txt', content: 'their line\n' }]);
+    await say('@veli write the API');
+
+    conversationId = general;
+    fake.requests.length = 0;
+    fake.script = use(
+      ['list_files', { path: '.' }],
+      ['list_files', { path: 'docs' }],
+      ['read_file', { path: 'docs/api.md' }],
+      ['read_file', { path: 'shared.txt' }],
+      ['read_file', { path: 'shared.txt', department: '#backend api' }],
+      ['read_file', { path: 'docs' }],
+      ['read_file', { path: 'docs/api.md', department: 'Nope' }],
+      ['search_files', { query: 'todos' }],
+      ['edit_file', { path: 'docs/api.md', old_text: 'GET', new_text: 'PUT' }],
+      ['edit_file', { path: 'shared.txt', old_text: 'old', new_text: 'my' }]
+    );
+    await say('Look around');
+    const [root_, docs, api, shared, theirs, folder, nope, search, edit, clash] = results();
+    const waiting = 'Waiting for approval in other departments, not in the project yet:\n';
+    expect(root_).toContain(`shared.txt\n\n${waiting}docs/api.md (#Backend API, new)\nshared.txt (#Backend API, changed)`);
+    expect(docs).toBe(`${waiting}docs/api.md (#Backend API, new)`);
+    expect(api).toBe("(The version of #Backend API, which waits for the user's approval and is not in the project yet.)\nGET /todos");
+    expect(shared).toMatch(/^\(Also waiting for approval: #Backend API has another version[^\n]+\)\nold line\n$/);
+    expect(theirs).toMatch(/\ntheir line\n$/);
+    expect(folder).toContain('does not exist');
+    expect(nope).toBe('#Nope has no version of "docs/api.md" waiting for approval.');
+    expect(search).toBe('docs/api.md (#Backend API, waiting for approval):1: GET /todos');
+    expect(edit).toContain('it waits for approval in #Backend API');
+    expect(clash).toContain('#Backend API also changed this file');
+
+    // Nothing of theirs ends up in this department's own changes, or on disk.
+    const own = changeSets.pendingFiles(general);
+    expect(own.map((f) => [f.path, f.after])).toEqual([['shared.txt', 'my line\n']]);
+    expect(fs.existsSync(path.join(root, 'docs'))).toBe(false);
+
+    // Once rejected, they are gone for the others too.
+    changeSets.reject(changeSets.repository.pendingForConversation(backend)!.id);
+    fake.requests.length = 0;
+    fake.script = use(['read_file', { path: 'docs/api.md' }]);
+    await say('Again');
+    expect(results()).toEqual(['"docs/api.md" does not exist.']);
+  });
 });
