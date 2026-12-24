@@ -12,13 +12,16 @@ interface TaskRow {
   assignee_kind: 'user' | 'agent' | null;
   assignee_agent_id: string | null;
   agent_name: string | null;
+  agent_conversation_id: string | null;
+  agent_department: string | null;
   created_by: string;
   conversation_id: string | null;
   created_at: string;
   updated_at: string;
 }
 
-const SELECT = `SELECT t.*, a.name AS agent_name FROM tasks t LEFT JOIN agents a ON a.id = t.assignee_agent_id`;
+const SELECT = `SELECT t.*, a.name AS agent_name, c.id AS agent_conversation_id, c.title AS agent_department
+  FROM tasks t LEFT JOIN agents a ON a.id = t.assignee_agent_id LEFT JOIN conversations c ON c.id = a.conversation_id`;
 
 const toTask = (row: TaskRow): Task => ({
   id: row.id,
@@ -32,7 +35,13 @@ const toTask = (row: TaskRow): Task => ({
       ? { kind: 'user' }
       : // An agent that was removed leaves the task unassigned.
         row.assignee_kind === 'agent' && row.assignee_agent_id && row.agent_name
-        ? { kind: 'agent', agentId: row.assignee_agent_id, name: row.agent_name }
+        ? {
+            kind: 'agent',
+            agentId: row.assignee_agent_id,
+            name: row.agent_name,
+            conversationId: row.agent_conversation_id,
+            department: row.agent_department
+          }
         : null,
   createdBy: row.created_by,
   conversationId: row.conversation_id,

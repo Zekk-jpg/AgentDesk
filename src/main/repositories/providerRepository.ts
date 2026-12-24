@@ -5,6 +5,8 @@ import { newId, nowIso } from '../db/util';
 /** A provider as stored; `hasApiKey` is added by the service, which owns the secret store. */
 export interface ProviderRecord {
   id: string;
+  /** Null for a general provider. */
+  workspaceId: string | null;
   kind: ProviderKind;
   name: string;
   baseUrl: string | null;
@@ -15,6 +17,7 @@ export interface ProviderRecord {
 
 interface ProviderRow {
   id: string;
+  workspace_id: string | null;
   kind: ProviderKind;
   name: string;
   base_url: string | null;
@@ -25,6 +28,7 @@ interface ProviderRow {
 
 const toRecord = (row: ProviderRow): ProviderRecord => ({
   id: row.id,
+  workspaceId: row.workspace_id,
   kind: row.kind,
   name: row.name,
   baseUrl: row.base_url,
@@ -48,13 +52,26 @@ export class ProviderRepository {
     return row ? toRecord(row as unknown as ProviderRow) : null;
   }
 
-  create(input: { kind: ProviderKind; name: string; baseUrl: string | null; startCommand?: string | null }): ProviderRecord {
+  create(input: {
+    workspaceId?: string | null;
+    kind: ProviderKind;
+    name: string;
+    baseUrl: string | null;
+    startCommand?: string | null;
+  }): ProviderRecord {
     const now = nowIso();
-    const record: ProviderRecord = { id: newId(), ...input, startCommand: input.startCommand ?? null, createdAt: now, updatedAt: now };
+    const record: ProviderRecord = {
+      id: newId(),
+      ...input,
+      workspaceId: input.workspaceId ?? null,
+      startCommand: input.startCommand ?? null,
+      createdAt: now,
+      updatedAt: now
+    };
     runNamed(
       this.db,
-      `INSERT INTO providers (id, kind, name, base_url, start_command, created_at, updated_at)
-       VALUES (@id, @kind, @name, @baseUrl, @startCommand, @createdAt, @updatedAt)`,
+      `INSERT INTO providers (id, workspace_id, kind, name, base_url, start_command, created_at, updated_at)
+       VALUES (@id, @workspaceId, @kind, @name, @baseUrl, @startCommand, @createdAt, @updatedAt)`,
       record
     );
     return record;

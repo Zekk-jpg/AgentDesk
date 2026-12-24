@@ -294,6 +294,99 @@ export const migrations: readonly Migration[] = [
         UNIQUE (workspace_id, command, cwd)
       );
     `
+  },
+  {
+    id: 10,
+    name: 'department_agents_and_workspace_providers',
+    sql: `
+      -- NULL: a general provider, usable in every workspace.
+      ALTER TABLE providers ADD COLUMN workspace_id TEXT REFERENCES workspaces(id) ON DELETE CASCADE;
+
+      -- An agent now belongs to one conversation (a department in the UI) instead of being shared.
+      -- An agent that was in several becomes one agent in each: the first keeps its id, the
+      -- others are copies with new ids. One that was in none keeps conversation_id NULL.
+      CREATE TABLE agent_moves (
+        conversation_id TEXT NOT NULL,
+        old_id          TEXT NOT NULL,
+        new_id          TEXT NOT NULL,
+        position        INTEGER NOT NULL,
+        PRIMARY KEY (conversation_id, old_id)
+      );
+      INSERT INTO agent_moves (conversation_id, old_id, new_id, position)
+        SELECT conversation_id, agent_id,
+               CASE WHEN nth = 1 THEN agent_id ELSE lower(hex(randomblob(16))) END,
+               position
+        FROM (
+          SELECT conversation_id, agent_id,
+                 ROW_NUMBER() OVER (PARTITION BY agent_id ORDER BY added_at, rowid) AS nth,
+                 ROW_NUMBER() OVER (ORDER BY added_at, rowid) AS position
+          FROM conversation_agents
+        );
+
+      -- Dropping agents clears the references to it, so they are kept aside and put back below.
+      CREATE TABLE run_agents AS SELECT id, conversation_id, agent_id FROM agent_runs WHERE agent_id IS NOT NULL;
+      CREATE TABLE task_agents AS
+        SELECT id, workspace_id, conversation_id, assignee_agent_id AS agent_id FROM tasks WHERE assignee_agent_id IS NOT NULL;
+
+      CREATE TABLE agents_v10 (
+        id               TEXT PRIMARY KEY,
+        conversation_id  TEXT REFERENCES conversations(id) ON DELETE CASCADE,
+        name             TEXT NOT NULL COLLATE NOCASE,
+        description      TEXT NOT NULL DEFAULT '',
+        system_prompt    TEXT NOT NULL DEFAULT '',
+        provider_id      TEXT REFERENCES providers(id) ON DELETE SET NULL,
+        model            TEXT NOT NULL,
+        tool_access      TEXT NOT NULL DEFAULT 'write' CHECK (tool_access IN ('none', 'read', 'write')),
+        can_run_commands INTEGER NOT NULL DEFAULT 0 CHECK (can_run_commands IN (0, 1)),
+        max_steps        INTEGER NOT NULL DEFAULT 25,
+        created_at       TEXT NOT NULL,
+        updated_at       TEXT NOT NULL,
+        UNIQUE (conversation_id, name)
+      );
+      -- In the order they joined, which is the order they are shown in.
+      INSERT INTO agents_v10
+        SELECT m.new_id, m.conversation_id, a.name, a.description, a.system_prompt, a.provider_id, a.model,
+               a.tool_access, a.can_run_commands, a.max_steps, a.created_at, a.updated_at
+        FROM agent_moves m JOIN agents a ON a.id = m.old_id ORDER BY m.position;
+      INSERT INTO agents_v10
+        SELECT id, NULL, name, description, system_prompt, provider_id, model,
+               tool_access, can_run_commands, max_steps, created_at, updated_at
+        FROM agents WHERE id NOT IN (SELECT old_id FROM agent_moves) ORDER BY rowid;
+
+      DROP TABLE conversation_agents;
+      DROP TABLE agents;
+      ALTER TABLE agents_v10 RENAME TO agents;
+
+      -- History follows the agent of its own conversation.
+      UPDATE agent_runs SET agent_id = (
+        SELECT COALESCE(m.new_id, r.agent_id) FROM run_agents r
+        LEFT JOIN agent_moves m ON m.conversation_id = r.conversation_id AND m.old_id = r.agent_id
+        WHERE r.id = agent_runs.id
+      ) WHERE id IN (SELECT id FROM run_agents);
+      UPDATE messages SET author_id = (
+        SELECT m.new_id FROM agent_moves m WHERE m.conversation_id = messages.conversation_id AND m.old_id = messages.author_id
+      ) WHERE author_kind = 'agent' AND EXISTS (
+        SELECT 1 FROM agent_moves m WHERE m.conversation_id = messages.conversation_id AND m.old_id = messages.author_id
+      );
+      UPDATE change_sets SET agent_id = (
+        SELECT m.new_id FROM agent_moves m WHERE m.conversation_id = change_sets.conversation_id AND m.old_id = change_sets.agent_id
+      ) WHERE EXISTS (
+        SELECT 1 FROM agent_moves m WHERE m.conversation_id = change_sets.conversation_id AND m.old_id = change_sets.agent_id
+      );
+      -- A task goes to the agent of the conversation it came from, else to one in its workspace.
+      UPDATE tasks SET assignee_agent_id = (
+        SELECT COALESCE(
+          (SELECT m.new_id FROM agent_moves m WHERE m.conversation_id = t.conversation_id AND m.old_id = t.agent_id),
+          (SELECT m.new_id FROM agent_moves m JOIN conversations c ON c.id = m.conversation_id
+           WHERE c.workspace_id = t.workspace_id AND m.old_id = t.agent_id ORDER BY m.position LIMIT 1),
+          t.agent_id
+        ) FROM task_agents t WHERE t.id = tasks.id
+      ) WHERE id IN (SELECT id FROM task_agents);
+
+      DROP TABLE agent_moves;
+      DROP TABLE run_agents;
+      DROP TABLE task_agents;
+    `
   }
 ];
 

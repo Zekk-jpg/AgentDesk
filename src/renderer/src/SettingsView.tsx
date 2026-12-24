@@ -3,7 +3,7 @@ import type { AppInfo } from '../../shared/api';
 import type { UpdateState } from '../../shared/domain';
 import { errorText, useUpdates } from './data';
 import { ActivityLog } from './ActivityLog';
-import { AgentsSettings } from './AgentsSettings';
+import { SpareAgents } from './DepartmentAgents';
 import { ProvidersSettings } from './ProvidersSettings';
 
 const PLATFORM_NAMES: Record<string, string> = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' };
@@ -13,7 +13,7 @@ export function SettingsView() {
     <div className="page">
       <h1>Settings</h1>
       <ProvidersSettings />
-      <AgentsSettings />
+      <SpareAgents />
       <section className="card" aria-labelledby="activity-heading">
         <h2 id="activity-heading">Activity</h2>
         <p className="muted small">

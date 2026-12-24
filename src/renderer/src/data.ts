@@ -7,7 +7,7 @@ import {
   type QueryClient
 } from '@tanstack/react-query';
 import type { AuditPage, MessagePage } from '../../shared/api';
-import type { Agent, AppEvent, AuditCategory, Conversation, LiveCommand, LocalServerStatus, Message, ToolStep, Workspace } from '../../shared/domain';
+import type { AppEvent, AuditCategory, Conversation, LiveCommand, LocalServerStatus, Message, ToolStep, Workspace } from '../../shared/domain';
 
 const api = () => window.agentDesk;
 
@@ -16,7 +16,7 @@ export const keys = {
   conversations: (workspaceId: string) => ['conversations', workspaceId] as const,
   messages: (conversationId: string) => ['messages', conversationId] as const,
   providers: ['providers'] as const,
-  agents: ['agents'] as const,
+  agents: (workspaceId: string | null) => ['agents', workspaceId ?? '-'] as const,
   members: (conversationId: string) => ['members', conversationId] as const,
   changeSets: (workspaceId: string) => ['change-sets', workspaceId] as const,
   git: (workspaceId: string) => ['git', workspaceId] as const,
@@ -44,9 +44,11 @@ export const useConversations = (workspaceId: string | null) =>
 
 export const useProviders = () => useQuery({ queryKey: keys.providers, queryFn: () => api().providers.list() });
 
-export const useAgents = () => useQuery({ queryKey: keys.agents, queryFn: () => api().agents.list() });
+/** The agents of a workspace's departments; with null, those in no department. */
+export const useAgents = (workspaceId: string | null) =>
+  useQuery({ queryKey: keys.agents(workspaceId), queryFn: () => api().agents.list(workspaceId) });
 
-/** Agents in a conversation. */
+/** A department's agents. */
 export const useMembers = (conversationId: string) =>
   useQuery({ queryKey: keys.members(conversationId), queryFn: () => api().agents.members(conversationId) });
 
@@ -148,12 +150,6 @@ export function cacheWorkspace(client: QueryClient, workspace: Workspace): void 
   );
 }
 
-export function cacheAgent(client: QueryClient, agent: Agent): void {
-  client.setQueryData<Agent[]>(keys.agents, (list) =>
-    list ? [...list.filter((a) => a.id !== agent.id), agent].sort((a, b) => a.name.localeCompare(b.name)) : list
-  );
-}
-
 export function cacheConversation(client: QueryClient, conversation: Conversation): void {
   client.setQueryData<Conversation[]>(keys.conversations(conversation.workspaceId), (list) =>
     list && !list.some((c) => c.id === conversation.id) ? [...list, conversation] : list
@@ -185,14 +181,16 @@ function applyEvent(client: QueryClient, event: AppEvent): void {
     case 'conversation.changed':
     case 'conversation.removed':
       void client.invalidateQueries({ queryKey: keys.conversations(event.workspaceId) });
-      if (event.type === 'conversation.removed') client.removeQueries({ queryKey: keys.messages(event.conversationId) });
+      if (event.type === 'conversation.removed') {
+        client.removeQueries({ queryKey: keys.messages(event.conversationId) });
+        // Its agents went with it.
+        void client.invalidateQueries({ queryKey: keys.agents(event.workspaceId) });
+        void client.invalidateQueries({ queryKey: keys.tasks(event.workspaceId) });
+      }
       break;
     case 'message.created':
     case 'message.updated':
       upsertMessage(client, event.message);
-      break;
-    case 'conversation.agents.changed':
-      void client.invalidateQueries({ queryKey: keys.members(event.conversationId) });
       break;
     case 'run.step':
       client.setQueryData<ToolStep[]>(keys.steps(event.step.runId), (list = []) =>
@@ -248,7 +246,7 @@ function applyEvent(client: QueryClient, event: AppEvent): void {
       void client.invalidateQueries({ queryKey: keys.providers });
       break;
     case 'agents.changed':
-      void client.invalidateQueries({ queryKey: keys.agents });
+      void client.invalidateQueries({ queryKey: ['agents'] });
       // Removing an agent unassigns its tasks.
       void client.invalidateQueries({ queryKey: ['tasks'] });
       void client.invalidateQueries({ queryKey: ['members'] });

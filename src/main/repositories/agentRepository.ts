@@ -4,6 +4,7 @@ import { newId, nowIso } from '../db/util';
 
 interface AgentRow {
   id: string;
+  conversation_id: string | null;
   name: string;
   description: string;
   system_prompt: string;
@@ -18,6 +19,7 @@ interface AgentRow {
 
 const toAgent = (row: AgentRow): Agent => ({
   id: row.id,
+  conversationId: row.conversation_id,
   name: row.name,
   description: row.description,
   systemPrompt: row.system_prompt,
@@ -41,9 +43,29 @@ const toRow = (agent: Agent) => ({ ...agent, canRunCommands: agent.canRunCommand
 export class AgentRepository {
   constructor(private readonly db: Db) {}
 
-  list(): Agent[] {
+  /** The agents of a workspace's conversations, by name. */
+  listByWorkspace(workspaceId: string): Agent[] {
     return this.db
-      .prepare('SELECT * FROM agents ORDER BY name COLLATE NOCASE')
+      .prepare(
+        `SELECT a.* FROM agents a JOIN conversations c ON c.id = a.conversation_id
+         WHERE c.workspace_id = ? ORDER BY a.name, c.created_at, c.rowid`
+      )
+      .all(workspaceId)
+      .map((row) => toAgent(row as unknown as AgentRow));
+  }
+
+  /** A conversation's agents, in the order they were added. */
+  listMembers(conversationId: string): Agent[] {
+    return this.db
+      .prepare('SELECT * FROM agents WHERE conversation_id = ? ORDER BY rowid')
+      .all(conversationId)
+      .map((row) => toAgent(row as unknown as AgentRow));
+  }
+
+  /** Agents in no conversation (left over from when agents were shared). */
+  listUnassigned(): Agent[] {
+    return this.db
+      .prepare('SELECT * FROM agents WHERE conversation_id IS NULL ORDER BY name')
       .all()
       .map((row) => toAgent(row as unknown as AgentRow));
   }
@@ -54,18 +76,18 @@ export class AgentRepository {
   }
 
   /** Case-insensitive, like @mentions. */
-  findByName(name: string): Agent | null {
-    const row = this.db.prepare('SELECT * FROM agents WHERE name = ? COLLATE NOCASE').get(name);
+  findByName(conversationId: string, name: string): Agent | null {
+    const row = this.db.prepare('SELECT * FROM agents WHERE conversation_id = ? AND name = ? COLLATE NOCASE').get(conversationId, name);
     return row ? toAgent(row as unknown as AgentRow) : null;
   }
 
-  create(fields: AgentFields): Agent {
+  create(conversationId: string, fields: AgentFields): Agent {
     const now = nowIso();
-    const agent: Agent = { id: newId(), ...fields, createdAt: now, updatedAt: now };
+    const agent: Agent = { id: newId(), conversationId, ...fields, createdAt: now, updatedAt: now };
     runNamed(
       this.db,
-      `INSERT INTO agents (id, name, description, system_prompt, provider_id, model, tool_access, can_run_commands, max_steps, created_at, updated_at)
-       VALUES (@id, @name, @description, @systemPrompt, @providerId, @model, @toolAccess, @canRunCommands, @maxSteps, @createdAt, @updatedAt)`,
+      `INSERT INTO agents (id, conversation_id, name, description, system_prompt, provider_id, model, tool_access, can_run_commands, max_steps, created_at, updated_at)
+       VALUES (@id, @conversationId, @name, @description, @systemPrompt, @providerId, @model, @toolAccess, @canRunCommands, @maxSteps, @createdAt, @updatedAt)`,
       toRow(agent)
     );
     return agent;
@@ -87,41 +109,5 @@ export class AgentRepository {
 
   delete(id: string): boolean {
     return Number(this.db.prepare('DELETE FROM agents WHERE id = ?').run(id).changes) > 0;
-  }
-
-  // ---- conversation membership ----
-
-  /** Agents in a conversation, in the order they joined. */
-  listMembers(conversationId: string): Agent[] {
-    return this.db
-      .prepare(
-        `SELECT a.* FROM conversation_agents ca JOIN agents a ON a.id = ca.agent_id
-         WHERE ca.conversation_id = ? ORDER BY ca.added_at, ca.rowid`
-      )
-      .all(conversationId)
-      .map((row) => toAgent(row as unknown as AgentRow));
-  }
-
-  /** Returns false if the agent was already a member. */
-  addMember(conversationId: string, agentId: string): boolean {
-    const result = this.db
-      .prepare('INSERT OR IGNORE INTO conversation_agents (conversation_id, agent_id, added_at) VALUES (?, ?, ?)')
-      .run(conversationId, agentId, nowIso());
-    return Number(result.changes) > 0;
-  }
-
-  removeMember(conversationId: string, agentId: string): boolean {
-    const result = this.db
-      .prepare('DELETE FROM conversation_agents WHERE conversation_id = ? AND agent_id = ?')
-      .run(conversationId, agentId);
-    return Number(result.changes) > 0;
-  }
-
-  /** Conversations an agent belongs to (to tell their views it changed). */
-  conversationsOf(agentId: string): string[] {
-    return this.db
-      .prepare('SELECT conversation_id FROM conversation_agents WHERE agent_id = ?')
-      .all(agentId)
-      .map((row) => String(row.conversation_id));
   }
 }

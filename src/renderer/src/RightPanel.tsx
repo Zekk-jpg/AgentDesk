@@ -3,6 +3,7 @@ import type { ApprovalMode, CommandRule, Workspace } from '../../shared/domain';
 import { ActivityLog } from './ActivityLog';
 import { ChangesPanel } from './ChangesPanel';
 import { errorText, useChangeSets, useCommandRules, useTasks } from './data';
+import { WorkspaceProviders } from './ProvidersSettings';
 import { TasksPanel } from './TasksPanel';
 
 export type PanelTab = 'workspace' | 'changes' | 'tasks' | 'activity';
@@ -13,7 +14,8 @@ export function RightPanel({
   tab,
   onTab,
   openChangeSetId,
-  onOpenChangeSet
+  onOpenChangeSet,
+  onOpenConversation
 }: {
   workspace: Workspace;
   conversationId: string | null;
@@ -21,6 +23,7 @@ export function RightPanel({
   onTab(tab: PanelTab): void;
   openChangeSetId: string | null;
   onOpenChangeSet(id: string | null): void;
+  onOpenConversation(id: string): void;
 }) {
   const sets = useChangeSets(workspace.id);
   const pending = sets.data?.filter((s) => s.status === 'pending').length ?? 0;
@@ -48,8 +51,8 @@ export function RightPanel({
       <div className="panel-body">
         {tab === 'workspace' && <WorkspaceDetails key={workspace.id} workspace={workspace} />}
         {tab === 'changes' && <ChangesPanel workspace={workspace} openId={openChangeSetId} onOpen={onOpenChangeSet} />}
-        {tab === 'tasks' && <TasksPanel workspace={workspace} conversationId={conversationId} />}
-        {tab === 'activity' && <ActivityLog key={workspace.id} workspaceId={workspace.id} categories={['commands', 'changes', 'git', 'workspaces']} />}
+        {tab === 'tasks' && <TasksPanel workspace={workspace} conversationId={conversationId} onOpenConversation={onOpenConversation} />}
+        {tab === 'activity' && <ActivityLog key={workspace.id} workspaceId={workspace.id} categories={['commands', 'changes', 'git', 'workspaces', 'agents', 'providers']} />}
       </div>
     </aside>
   );
@@ -82,7 +85,7 @@ function WorkspaceDetails({ workspace }: { workspace: Workspace }) {
 
   const remove = () => {
     const ok = window.confirm(
-      `Remove "${workspace.name}" from AgentDesk?\n\nIts conversations will be deleted. The folder and its files are not touched.`
+      `Remove "${workspace.name}" from AgentDesk?\n\nIts departments will be deleted with their agents and messages, and so will its own providers with their API keys. The folder and its files are not touched.`
     );
     if (ok) void run(() => window.agentDesk.workspaces.remove(workspace.id));
   };
@@ -103,6 +106,8 @@ function WorkspaceDetails({ workspace }: { workspace: Workspace }) {
           Open folder
         </button>
       </div>
+
+      <WorkspaceProviders workspace={workspace} />
 
       <fieldset>
         <legend className="field-label">Agent changes</legend>

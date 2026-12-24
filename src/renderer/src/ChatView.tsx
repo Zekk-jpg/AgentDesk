@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent } from 'react';
 import type { Agent, AttachmentInfo, CommandDecision, Conversation, LiveCommand, Message, ToolStep, Workspace } from '../../shared/domain';
-import { errorText, useAgents, useChangeSets, useImageUrl, useLiveCommands, useMembers, useMessages, useRunSteps, useSummary } from './data';
+import { AgentsBar } from './DepartmentAgents';
+import { errorText, useChangeSets, useImageUrl, useLiveCommands, useMembers, useMessages, useRunSteps, useSummary } from './data';
 
 /** Matches the main process's limits, so mistakes show before sending. */
 const MAX_IMAGES = 4;
@@ -26,7 +27,7 @@ export function ChatView({
   return (
     <div className="chat">
       <ChatHeader conversation={conversation} workspace={workspace} />
-      <AgentsBar conversationId={conversation.id} />
+      <AgentsBar workspace={workspace} conversation={conversation} />
       <SummaryNote conversationId={conversation.id} />
       <MessageList conversationId={conversation.id} workspaceId={workspace.id} onReviewChanges={onReviewChanges} />
       <Composer conversationId={conversation.id} />
@@ -72,7 +73,7 @@ function ChatHeader({ conversation, workspace }: { conversation: Conversation; w
   };
 
   const remove = async () => {
-    if (!window.confirm(`Delete "${conversation.title}" and all of its messages? This cannot be undone.`)) return;
+    if (!window.confirm(`Delete "${conversation.title}" with its agents and all of its messages? This cannot be undone.`)) return;
     try {
       await window.agentDesk.conversations.delete(conversation.id);
     } catch (err) {
@@ -95,7 +96,7 @@ function ChatHeader({ conversation, workspace }: { conversation: Conversation; w
                 setEditing(false);
               }
             }}
-            aria-label="Conversation name"
+            aria-label="Department name"
           />
         </form>
       ) : (
@@ -170,62 +171,6 @@ function MessageList({
           onReviewChanges={onReviewChanges}
         />
       ))}
-    </div>
-  );
-}
-
-function AgentsBar({ conversationId }: { conversationId: string }) {
-  const members = useMembers(conversationId);
-  const agents = useAgents();
-  const [error, setError] = useState<string | null>(null);
-  const others = (agents.data ?? []).filter((a) => !members.data?.some((m) => m.id === a.id));
-
-  const act = async (action: () => Promise<void>) => {
-    setError(null);
-    try {
-      await action();
-    } catch (err) {
-      setError(errorText(err));
-    }
-  };
-
-  return (
-    <div className="agents-bar">
-      <span className="muted small">Agents:</span>
-      {members.data?.length === 0 && <span className="muted small">none yet</span>}
-      {members.data?.map((agent) => (
-        <span className="chip" key={agent.id} title={`${agent.description || agent.model}`}>
-          @{agent.name}
-          <button
-            className="chip-x"
-            aria-label={`Remove @${agent.name} from this conversation`}
-            title="Remove from this conversation"
-            onClick={() => void act(() => window.agentDesk.agents.removeMember(conversationId, agent.id))}
-          >
-            ×
-          </button>
-        </span>
-      ))}
-      {others.length > 0 && (
-        <select
-          className="add-agent"
-          value=""
-          aria-label="Add an agent to this conversation"
-          onChange={(e) => {
-            const agentId = e.target.value;
-            if (agentId) void act(() => window.agentDesk.agents.addMember(conversationId, agentId));
-          }}
-        >
-          <option value="">+ Add agent</option>
-          {others.map((a) => (
-            <option key={a.id} value={a.id}>
-              @{a.name}
-            </option>
-          ))}
-        </select>
-      )}
-      {agents.data?.length === 0 && <span className="muted small">Create agents in Settings.</span>}
-      {error && <span className="error small">{error}</span>}
     </div>
   );
 }
@@ -404,7 +349,7 @@ function CommandCard({ command }: { command: LiveCommand }) {
         <>
           {files.length > 0 && (
             <p className="small">
-              This conversation has unapplied changes to {files.length} file{files.length === 1 ? '' : 's'} (
+              This department has unapplied changes to {files.length} file{files.length === 1 ? '' : 's'} (
               <span className="mono">{files.slice(0, 5).join(', ')}{files.length > 5 ? ', …' : ''}</span>). The command sees them only if you apply them
               first.
             </p>
@@ -528,7 +473,6 @@ function Composer({ conversationId }: { conversationId: string }) {
   const [dragging, setDragging] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
-  const agents = useAgents();
   const members = useMembers(conversationId);
   const messages = useMessages(conversationId);
   // Replies in progress; their Stop buttons live here so they never scroll out of view.
@@ -586,13 +530,9 @@ function Composer({ conversationId }: { conversationId: string }) {
     void addFiles([...event.dataTransfer.files]);
   };
 
-  // Members first, then every other agent (mentioning one adds it to the conversation).
   const mention = mentionAt(text, caret);
   const candidates: Agent[] = mention
-    ? [
-        ...(members.data ?? []),
-        ...(agents.data ?? []).filter((a) => !members.data?.some((m) => m.id === a.id))
-      ].filter((a) => a.name.toLowerCase().startsWith(mention.query.toLowerCase()))
+    ? (members.data ?? []).filter((a) => a.name.toLowerCase().startsWith(mention.query.toLowerCase()))
     : [];
 
   const complete = (agent: Agent) => {

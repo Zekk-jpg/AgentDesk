@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import type { TaskAssigneeInput } from '../../shared/api';
 import type { Agent, Task, TaskStatus, Workspace } from '../../shared/domain';
-import { errorText, useAgents, useTasks } from './data';
+import { errorText, useAgents, useConversations, useTasks } from './data';
 
 const COLUMNS: { status: TaskStatus; label: string }[] = [
   { status: 'doing', label: 'In progress' },
@@ -14,9 +14,23 @@ const assigneeValue = (task: Task) => (!task.assignee ? '' : task.assignee.kind 
 const toAssignee = (value: string): TaskAssigneeInput =>
   value === '' ? null : value === 'user' ? { kind: 'user' } : { kind: 'agent', agentId: value };
 
-export function TasksPanel({ workspace, conversationId }: { workspace: Workspace; conversationId: string | null }) {
+export function TasksPanel({
+  workspace,
+  conversationId,
+  onOpenConversation
+}: {
+  workspace: Workspace;
+  conversationId: string | null;
+  onOpenConversation(id: string): void;
+}) {
   const tasks = useTasks(workspace.id);
-  const agents = useAgents().data ?? [];
+  const agents = useAgents(workspace.id).data ?? [];
+  const departments = useConversations(workspace.id).data ?? [];
+  // The department is only worth naming when there is more than one.
+  const agentLabel = (agent: Agent) => {
+    const department = departments.length > 1 && departments.find((d) => d.id === agent.conversationId);
+    return department ? `@${agent.name} · #${department.title}` : `@${agent.name}`;
+  };
   const [title, setTitle] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [showDone, setShowDone] = useState(false);
@@ -72,7 +86,15 @@ export function TasksPanel({ workspace, conversationId }: { workspace: Workspace
             </h3>
             {!folded &&
               group.map((task) => (
-                <TaskItem key={task.id} task={task} agents={agents} conversationId={conversationId} act={act} />
+                <TaskItem
+                  key={task.id}
+                  task={task}
+                  agents={agents}
+                  agentLabel={agentLabel}
+                  conversationId={conversationId}
+                  onOpenConversation={onOpenConversation}
+                  act={act}
+                />
               ))}
           </section>
         );
@@ -84,12 +106,16 @@ export function TasksPanel({ workspace, conversationId }: { workspace: Workspace
 function TaskItem({
   task,
   agents,
+  agentLabel,
   conversationId,
+  onOpenConversation,
   act
 }: {
   task: Task;
   agents: Agent[];
+  agentLabel(agent: Agent): string;
   conversationId: string | null;
+  onOpenConversation(id: string): void;
   act(action: () => Promise<unknown>): Promise<boolean>;
 }) {
   const [editing, setEditing] = useState(false);
@@ -108,10 +134,13 @@ function TaskItem({
   };
 
   const agent = task.assignee?.kind === 'agent' ? task.assignee : null;
-  const ask = () =>
-    act(() =>
-      window.agentDesk.messages.send(conversationId!, `@${agent!.name} please work on task #${task.number}: ${task.title}`)
+  // The agent answers in its own department, so that one is opened to show the reply.
+  const ask = async (department: string, name: string) => {
+    const sent = await act(() =>
+      window.agentDesk.messages.send(department, `@${name} please work on task #${task.number}: ${task.title}`)
     );
+    if (sent && department !== conversationId) onOpenConversation(department);
+  };
 
   if (editing) {
     return (
@@ -167,12 +196,13 @@ function TaskItem({
           <option value="user">You</option>
           {agents.map((a) => (
             <option key={a.id} value={a.id}>
-              @{a.name}
+              {agentLabel(a)}
             </option>
           ))}
+          {agent && !agents.some((a) => a.id === agent.agentId) && <option value={agent.agentId}>@{agent.name}</option>}
         </select>
-        {agent && conversationId && task.status !== 'done' && (
-          <button className="secondary small-btn" onClick={() => void ask()} title={`Ask @${agent.name} in this conversation`}>
+        {agent?.conversationId && task.status !== 'done' && (
+          <button className="secondary small-btn" onClick={() => void ask(agent.conversationId!, agent.name)} title={`Ask @${agent.name} in #${agent.department}`}>
             Ask
           </button>
         )}

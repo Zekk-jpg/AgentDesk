@@ -10,7 +10,7 @@ directly, with snapshots for undo, file locks, local vLLM servers) and **AIChatA
 |---|---|
 | Users | Single local user, no login. Team use would need a server later. |
 | Agent edits | Change sets (below). Default mode **approval**; a workspace can switch to **auto**. |
-| Hierarchy | No organizations/departments in v1: workspaces contain conversations. |
+| Hierarchy | Workspaces contain departments; each department is one chat with its own agents (done after phase 6, see below). In the code and the database a department is still a `conversation`. |
 | Running commands | Only agents allowed to, and every command needs the user's approval (done after phase 6, see below). |
 
 ## Core idea: change sets
@@ -34,9 +34,9 @@ locks.
 | Entity | Holds |
 |---|---|
 | `workspaces` | Project folder (root path), name, approval mode |
-| `providers` | Kind (openai, anthropic, openai-compatible for OpenRouter/vLLM/Ollama/LM Studio), base URL, secret id, optional local start command |
-| `agents` | Name, role, system prompt, provider + model, allowed tools, iteration limit. Global library, reusable across workspaces |
-| `conversations` | A channel inside a workspace; members are agents |
+| `providers` | The workspace it belongs to, or none for a general one; kind (openai, anthropic, openai-compatible for OpenRouter/vLLM/Ollama/LM Studio), base URL, secret id, optional local start command |
+| `agents` | Name, role, system prompt, provider + model, allowed tools, iteration limit. Belongs to one conversation (department) |
+| `conversations` | A department inside a workspace: a chat and its agents |
 | `messages` | Author (user/agent/system), markdown content, mentions, reply-to, status (streaming/complete/error) |
 | `attachments` | Images attached to a message (bytes in the database) |
 | `agent_runs` | One agent answering one trigger: status, iterations, error, token usage |
@@ -93,7 +93,7 @@ Each phase ends with something that runs, with tests. Done: phases 1 to 6.
    build on Windows, macOS and Linux for every commit.
 2. **Providers and a single agent (no tools):** provider and agent settings, mention routing,
    streamed replies, cancellation, token usage.
-   - Who answers: every `@mentioned` agent (mentioning one adds it to the conversation); with
+   - Who answers: every `@mentioned` agent (mentioning one added it to the conversation, until agents got departments); with
      no mention, the conversation's only agent. Agents don't trigger each other yet (phase 4).
    - Replies are saved as they stream; runs left unfinished by a crash are marked
      interrupted at the next start.
@@ -168,6 +168,29 @@ Each phase ends with something that runs, with tests. Done: phases 1 to 6.
      also needs the uninstaller and Electron's DLLs signed; to be tested with the first
      test-signed build.
 
+### After phase 6: departments and workspace providers
+
+- Conversations are called departments in the UI. The code, the database and the IPC API keep
+  the name `conversation`.
+- An agent belongs to one department and is added, changed and removed above its chat (Settings
+  no longer has an agent library). The same model can have another name, role and permissions in
+  each department; names are unique within one. Deleting a department deletes its agents.
+  "Copy settings from" starts a new agent from an existing one of the workspace; the two are
+  independent afterwards.
+- This changes phase 2's routing: only agents of the department can be mentioned, and
+  mentioning no longer brings an agent in.
+- A provider (with its API key) belongs to one workspace, or is general and usable in all of
+  them. Workspace providers are managed in the Workspace tab or while adding an agent, general
+  ones in Settings. An agent may use only its own workspace's providers and general ones; the
+  main process checks this. Removing a workspace deletes its providers and their keys.
+- Tasks are still per workspace, so agents of every department share the board. A name given by
+  an agent means the agent of its own department, or else the only one in the workspace with
+  that name. Ask sends the task to the assignee's own department and opens it.
+- Migration 10 split the shared agents: one that was in several conversations became an
+  independent agent in each, and runs, messages, change sets and tasks point at the right one.
+  Agents that were in no conversation are kept without a department: they can only be copied
+  from or deleted (Settings shows them while there are any). Existing providers became general.
+
 ### After phase 6: running commands
 
 - An agent gets `run_command` only when it may read and change files and its "Can ask to run
@@ -201,7 +224,7 @@ Each phase ends with something that runs, with tests. Done: phases 1 to 6.
   - Git: commits made from AgentDesk (hash, message, files), pulls and pushes (with their
     commits);
   - workspaces: added, renamed, approval mode changed, removed;
-  - agents: created, what they may do (file access, commands), other settings by name,
+  - agents: added, what they may do (file access, commands), other settings by name,
     renamed, removed;
   - providers: added, address, start command, API key saved or removed (never the key),
     removed; local servers started.

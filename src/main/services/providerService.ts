@@ -2,6 +2,7 @@ import type { LocalServerStatus, Provider, ProviderKind } from '../../shared/dom
 import type { Db } from '../db/sqlite';
 import { ProviderError, type ChatProvider, type ProviderFactory } from '../providers';
 import { ProviderRepository, type ProviderRecord } from '../repositories/providerRepository';
+import { WorkspaceRepository } from '../repositories/workspaceRepository';
 import { cleanName } from './appServices';
 import { AuditLog } from './auditLog';
 import { UserError } from './errors';
@@ -58,6 +59,7 @@ function cleanApiKey(value: string): string {
 export class ProviderService {
   readonly repository: ProviderRepository;
   private readonly audit: AuditLog;
+  private readonly workspaces: WorkspaceRepository;
 
   constructor(
     db: Db,
@@ -68,10 +70,11 @@ export class ProviderService {
   ) {
     this.repository = new ProviderRepository(db);
     this.audit = new AuditLog(db, events);
+    this.workspaces = new WorkspaceRepository(db);
   }
 
-  private record(action: string, summary: string, detail: string | null = null): void {
-    this.audit.record({ category: 'providers', action, actor: 'user', summary, detail });
+  private record(provider: Pick<ProviderRecord, 'workspaceId'>, action: string, summary: string, detail: string | null = null): void {
+    this.audit.record({ workspaceId: provider.workspaceId, category: 'providers', action, actor: 'user', summary, detail });
   }
 
   private async withKeyFlag(record: ProviderRecord): Promise<Provider> {
@@ -88,18 +91,22 @@ export class ProviderService {
     return record;
   }
 
+  /** Adds a provider for one workspace, or a general one when `workspaceId` is left out. */
   async create(input: {
+    workspaceId?: string | null;
     kind: ProviderKind;
     name: string;
     baseUrl?: string | null;
     apiKey?: string | null;
     startCommand?: string | null;
   }): Promise<Provider> {
+    const workspaceId = input.workspaceId ?? null;
+    if (workspaceId && !this.workspaces.get(workspaceId)) throw new UserError('Workspace not found.');
     const name = cleanName(input.name, 'Provider name');
     const baseUrl = cleanBaseUrl(input.kind, input.baseUrl);
     const startCommand = cleanStartCommand(input.kind, input.startCommand);
     const apiKey = input.apiKey?.trim() ? cleanApiKey(input.apiKey) : null;
-    const record = this.repository.create({ kind: input.kind, name, baseUrl, startCommand });
+    const record = this.repository.create({ workspaceId, kind: input.kind, name, baseUrl, startCommand });
     if (apiKey) {
       try {
         await this.secrets.set(providerSecretId(record.id), apiKey);
@@ -110,6 +117,7 @@ export class ProviderService {
     }
     this.events.emit({ type: 'providers.changed' });
     this.record(
+      record,
       'provider.added',
       `Added the provider ${name}${apiKey ? ' with an API key' : ''}`,
       [baseUrl && `Address: ${baseUrl}`, startCommand && `Start command: ${startCommand}`].filter(Boolean).join('\n') || null
@@ -125,13 +133,13 @@ export class ProviderService {
       ...(changes.startCommand !== undefined && { startCommand: cleanStartCommand(existing.kind, changes.startCommand) })
     });
     this.events.emit({ type: 'providers.changed' });
-    if (existing.name !== record.name) this.record('provider.renamed', `Renamed the provider ${existing.name} to ${record.name}`);
+    if (existing.name !== record.name) this.record(record, 'provider.renamed', `Renamed the provider ${existing.name} to ${record.name}`);
     if (existing.baseUrl !== record.baseUrl) {
-      this.record('provider.address', `Changed the address of ${record.name}`, record.baseUrl ?? '(default)');
+      this.record(record, 'provider.address', `Changed the address of ${record.name}`, record.baseUrl ?? '(default)');
     }
     if (existing.startCommand !== record.startCommand) {
-      if (record.startCommand) this.record('provider.start_command', `Set the start command of ${record.name}`, `$ ${record.startCommand}`);
-      else this.record('provider.start_command', `Removed the start command of ${record.name}`);
+      if (record.startCommand) this.record(record, 'provider.start_command', `Set the start command of ${record.name}`, `$ ${record.startCommand}`);
+      else this.record(record, 'provider.start_command', `Removed the start command of ${record.name}`);
     }
     return this.withKeyFlag(record);
   }
@@ -143,7 +151,7 @@ export class ProviderService {
     else await this.secrets.set(providerSecretId(id), cleanApiKey(apiKey));
     this.events.emit({ type: 'providers.changed' });
     // Never the key itself.
-    this.record('provider.api_key', apiKey === null ? `Removed the API key of ${record.name}` : `Saved a new API key for ${record.name}`);
+    this.record(record, 'provider.api_key', apiKey === null ? `Removed the API key of ${record.name}` : `Saved a new API key for ${record.name}`);
     return this.withKeyFlag(record);
   }
 
@@ -151,7 +159,7 @@ export class ProviderService {
   async remove(id: string): Promise<void> {
     const record = this.repository.get(id);
     if (!this.repository.delete(id)) return;
-    if (record) this.record('provider.removed', `Removed the provider ${record.name}`);
+    if (record) this.record(record, 'provider.removed', `Removed the provider ${record.name}`);
     this.servers?.stop(id);
     await this.secrets.delete(providerSecretId(id));
     this.events.emit({ type: 'providers.changed' });
@@ -159,13 +167,24 @@ export class ProviderService {
   }
 
   /**
+   * Call just before a workspace is removed: its providers go with it (in the database), so
+   * their servers are stopped and their keys deleted here.
+   */
+  async forgetWorkspace(workspaceId: string): Promise<void> {
+    const own = this.repository.list().filter((p) => p.workspaceId === workspaceId);
+    for (const provider of own) this.servers?.stop(provider.id);
+    for (const provider of own) await this.secrets.delete(providerSecretId(provider.id));
+    if (own.length > 0) this.events.emit({ type: 'providers.changed' });
+  }
+
+  /**
    * Builds a ready-to-use adapter, starting the provider's local server first if it has a start
    * command and isn't answering. Throws UserError/ProviderError with a message for the user.
    */
   async resolve(id: string | null, signal?: AbortSignal): Promise<ChatProvider> {
-    if (!id) throw new UserError('This agent has no provider. Choose one in Settings → Agents.');
+    if (!id) throw new UserError('This agent has no provider. Click its name above the chat to choose one.');
     const record = this.repository.get(id);
-    if (!record) throw new UserError('This agent\'s provider was removed. Choose another in Settings → Agents.');
+    if (!record) throw new UserError('This agent\'s provider was removed. Click its name above the chat to choose another.');
     if (record.startCommand) await this.servers?.ensureRunning(record, signal);
     const apiKey = await this.secrets.get(providerSecretId(id));
     return this.factory({ kind: record.kind, baseUrl: record.baseUrl, apiKey });

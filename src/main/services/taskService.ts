@@ -1,6 +1,7 @@
 import type { Task, TaskStatus } from '../../shared/domain';
 import type { Db } from '../db/sqlite';
 import { AgentRepository } from '../repositories/agentRepository';
+import { ConversationRepository } from '../repositories/conversationRepository';
 import { TaskRepository, type AssigneeRef } from '../repositories/taskRepository';
 import { WorkspaceRepository } from '../repositories/workspaceRepository';
 import { UserError } from './errors';
@@ -23,6 +24,8 @@ export interface TaskInput {
  * message the model can act on.
  */
 export interface AgentTaskAccess {
+  /** The conversation the agent works in. */
+  conversationId: string;
   list(filter: 'open' | 'all' | TaskStatus): Task[];
   create(input: { title: string; notes?: string; assignee?: string }): Task;
   update(number: number, changes: { title?: string; notes?: string; status?: TaskStatus; assignee?: string }): Task;
@@ -32,6 +35,7 @@ export interface AgentTaskAccess {
 export class TaskService {
   private readonly tasks: TaskRepository;
   private readonly agents: AgentRepository;
+  private readonly conversations: ConversationRepository;
   private readonly workspaces: WorkspaceRepository;
 
   constructor(
@@ -40,6 +44,7 @@ export class TaskService {
   ) {
     this.tasks = new TaskRepository(db);
     this.agents = new AgentRepository(db);
+    this.conversations = new ConversationRepository(db);
     this.workspaces = new WorkspaceRepository(db);
   }
 
@@ -54,7 +59,7 @@ export class TaskService {
       title: this.title(input.title),
       notes: this.notes(input.notes ?? ''),
       status: this.status(input.status ?? 'todo'),
-      assignee: this.assignee(input.assignee ?? null),
+      assignee: this.assignee(workspaceId, input.assignee ?? null),
       createdBy: author.createdBy,
       conversationId: author.conversationId ?? null
     });
@@ -69,7 +74,7 @@ export class TaskService {
       ...(changes.title !== undefined && { title: this.title(changes.title) }),
       ...(changes.notes !== undefined && { notes: this.notes(changes.notes) }),
       ...(changes.status !== undefined && { status: this.status(changes.status) }),
-      ...(changes.assignee !== undefined && { assignee: this.assignee(changes.assignee) })
+      ...(changes.assignee !== undefined && { assignee: this.assignee(existing.workspaceId, changes.assignee) })
     });
     this.changed(existing.workspaceId);
     return task;
@@ -94,7 +99,9 @@ export class TaskService {
       if (!task) throw new UserError(`There is no task #${number}. Use list_tasks to see the tasks.`);
       return task;
     };
+    const assigneeByName = (name: string | undefined) => this.assigneeByName(workspaceId, conversationId, name);
     return {
+      conversationId,
       list: (filter) =>
         this.tasks
           .list(workspaceId)
@@ -102,7 +109,7 @@ export class TaskService {
       create: (input) =>
         this.create(
           workspaceId,
-          { title: input.title, notes: input.notes, assignee: this.assigneeByName(input.assignee) },
+          { title: input.title, notes: input.notes, assignee: assigneeByName(input.assignee) },
           { createdBy: `@${agentName}`, conversationId }
         ),
       update: (number, changes) =>
@@ -110,26 +117,38 @@ export class TaskService {
           ...(changes.title !== undefined && { title: changes.title }),
           ...(changes.notes !== undefined && { notes: changes.notes }),
           ...(changes.status !== undefined && { status: changes.status }),
-          ...(changes.assignee !== undefined && { assignee: this.assigneeByName(changes.assignee) })
+          ...(changes.assignee !== undefined && { assignee: assigneeByName(changes.assignee) })
         })
     };
   }
 
-  /** "@coder" / "coder" → that agent; "user" → the person; "" / "none" → nobody. */
-  private assigneeByName(name: string | undefined): AssigneeRef {
+  /**
+   * "@coder" / "coder" → that agent of the conversation, or else of the workspace if only one
+   * has the name; "user" → the person; "" / "none" → nobody.
+   */
+  private assigneeByName(workspaceId: string, conversationId: string, name: string | undefined): AssigneeRef {
     const value = (name ?? '').trim().replace(/^@/, '');
     if (!value || value.toLowerCase() === 'none') return null;
     if (['user', 'human', 'person'].includes(value.toLowerCase())) return { kind: 'user' };
-    const agent = this.agents.findByName(value);
+    const everyone = this.agents.listByWorkspace(workspaceId);
+    const named = everyone.filter((a) => a.name.toLowerCase() === value.toLowerCase());
+    const agent = named.find((a) => a.conversationId === conversationId) ?? (named.length === 1 ? named[0] : undefined);
+    if (!agent && named.length > 1) {
+      throw new UserError(`Several departments have an agent named @${value}, but not this one. Leave the task unassigned and say in its notes who it is for.`);
+    }
     if (!agent) {
-      const names = this.agents.list().map((a) => `@${a.name}`);
+      const names = [...new Set(everyone.map((a) => `@${a.name}`))];
       throw new UserError(`There is no agent named @${value}. Assign to ${[...names, '"user"'].join(', ')} or leave it empty.`);
     }
     return { kind: 'agent', agentId: agent.id };
   }
 
-  private assignee(ref: AssigneeRef): AssigneeRef {
-    if (ref?.kind === 'agent' && !this.agents.get(ref.agentId)) throw new UserError('Agent not found.');
+  private assignee(workspaceId: string, ref: AssigneeRef): AssigneeRef {
+    if (ref?.kind === 'agent') {
+      const conversationId = this.agents.get(ref.agentId)?.conversationId;
+      const conversation = conversationId ? this.conversations.get(conversationId) : null;
+      if (conversation?.workspaceId !== workspaceId) throw new UserError('Agent not found in this workspace.');
+    }
     return ref;
   }
 

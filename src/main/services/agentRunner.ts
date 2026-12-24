@@ -152,22 +152,15 @@ export class AgentRunner {
   }
 
   /**
-   * Who answers: every agent @mentioned in the message (joining the conversation if it wasn't
-   * a member yet); with no mentions, the conversation's only agent, if it has exactly one.
+   * Who answers: every agent of the conversation @mentioned in the message; with no such
+   * mention, the conversation's only agent, if it has exactly one.
    */
   pickResponders(message: Message): Agent[] {
     const members = this.agents.listMembers(message.conversationId);
     const mentioned = parseMentions(message.content)
-      .map((name) => this.agents.findByName(name))
-      .filter((agent): agent is Agent => agent !== null);
-    if (mentioned.length > 0) {
-      for (const agent of mentioned) {
-        if (!members.some((m) => m.id === agent.id) && this.agents.addMember(message.conversationId, agent.id)) {
-          this.events.emit({ type: 'conversation.agents.changed', conversationId: message.conversationId });
-        }
-      }
-      return mentioned;
-    }
+      .map((name) => members.find((m) => m.name.toLowerCase() === name.toLowerCase()))
+      .filter((agent): agent is Agent => agent !== undefined);
+    if (mentioned.length > 0) return mentioned;
     return members.length === 1 ? members : [];
   }
 
@@ -291,7 +284,7 @@ export class AgentRunner {
 
     try {
       signal.throwIfAborted();
-      if (!conversation) throw new UserError('The conversation was deleted.');
+      if (!conversation) throw new UserError('The department was deleted.');
       // May start a local model server first, which can take a while.
       const provider = await this.providers.resolve(agent.providerId, signal);
       signal.throwIfAborted(); // stopped while the provider was being set up
@@ -621,7 +614,7 @@ export class AgentRunner {
     }
     const lines = [
       `You are @${agent.name}, an AI agent in AgentDesk, a desktop app where a person and AI agents work together on software projects.`,
-      workspace && conversation ? `This conversation is #${conversation.title} in the project "${workspace.name}".` : '',
+      workspace && conversation ? `This conversation is the department #${conversation.title} of the project "${workspace.name}".` : '',
       others.length > 0
         ? `Other agents here: ${others.map((a) => `@${a.name}`).join(', ')}. Their messages appear as "[@name]: ...". To ask one of them to act, mention it with @name in your reply; it answers after you. Mention an agent only when you want it to do something.`
         : '',
@@ -629,19 +622,19 @@ export class AgentRunner {
       canRunCommands
         ? 'You can run shell commands with run_command, e.g. to build and test your changes. The user approves each command first and may deny it. Commands see the files on disk: your unapplied changes are included only if the user applies them first. Change files with your file tools, not with commands.'
         : '',
-      hasTools && workspace ? this.taskLines(workspace.id) : '',
+      hasTools && workspace ? this.taskLines(workspace.id, conversationId) : '',
       'Reply in Markdown.',
       summary ? `\nSummary of the earlier part of this conversation (those messages are not shown):\n${summary.content}` : ''
     ].filter(Boolean);
     return agent.systemPrompt ? `${agent.systemPrompt}\n\n${lines.join('\n')}` : lines.join('\n');
   }
 
-  private taskLines(workspaceId: string): string {
+  private taskLines(workspaceId: string, conversationId: string): string {
     const open = this.taskService.openTasks(workspaceId);
     const head =
       'The project has a shared task board (list_tasks, create_task, update_task). Use it to plan and hand off work that takes several steps or agents, and keep the status of tasks you work on current.';
     if (open.length === 0) return head;
-    const shown = open.slice(0, TASKS_IN_PROMPT).map((t) => describeTask(t).split('\n')[0]);
+    const shown = open.slice(0, TASKS_IN_PROMPT).map((t) => describeTask(t, conversationId).split('\n')[0]);
     const more = open.length > shown.length ? `\n(${open.length - shown.length} more; use list_tasks)` : '';
     return `${head}\nOpen tasks:\n${shown.join('\n')}${more}`;
   }

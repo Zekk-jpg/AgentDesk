@@ -120,7 +120,7 @@ afterEach(() => {
 
 async function makeAgent(name: string, extra: Partial<Agent> = {}): Promise<Agent> {
   const provider = (await providers.list())[0] ?? (await providers.create({ kind: 'anthropic', name: 'Test', apiKey: 'k' }));
-  return agentService.create({ name, description: '', systemPrompt: '', providerId: provider.id, model: 'fake-small', ...extra });
+  return agentService.create(conversationId, { name, description: '', systemPrompt: '', providerId: provider.id, model: 'fake-small', ...extra });
 }
 
 function agentMessages(): Message[] {
@@ -145,7 +145,6 @@ describe('parseMentions', () => {
 describe('agent replies', () => {
   it('lets the only agent in a conversation answer, streaming into one message', async () => {
     const coder = await makeAgent('coder', { systemPrompt: 'Be brief.' });
-    agentService.addMember(conversationId, coder.id);
     await say('Hi');
 
     const [message] = agentMessages();
@@ -169,8 +168,6 @@ describe('agent replies', () => {
   it('answers only when mentioned once a conversation has several agents', async () => {
     const coder = await makeAgent('coder');
     const reviewer = await makeAgent('reviewer');
-    agentService.addMember(conversationId, coder.id);
-    agentService.addMember(conversationId, reviewer.id);
 
     await say('Anyone?');
     expect(agentMessages()).toEqual([]);
@@ -179,19 +176,26 @@ describe('agent replies', () => {
     expect(agentMessages().map((m) => m.authorName)).toEqual(['reviewer']);
   });
 
-  it('adds a mentioned agent to the conversation', async () => {
-    const helper = await makeAgent('helper');
+  it('answers with the agent of its own department, even if another has one of the same name', async () => {
+    const first = conversationId;
+    const here = await makeAgent('helper', { model: 'model-here' });
+    await makeAgent('reviewer');
+    conversationId = app.createConversation(app.workspaces.list()[0]!.id, 'Backend').id;
+    const there = await makeAgent('helper', { model: 'model-there' });
+    await makeAgent('tester');
+
     await say('@helper hello');
-    expect(agentService.members(conversationId).map((a) => a.id)).toEqual([helper.id]);
-    expect(events.events).toContainEqual({ type: 'conversation.agents.changed', conversationId });
-    expect(agentMessages()).toHaveLength(1);
+    await say('@reviewer hello'); // not an agent of this department
+    expect(agentMessages().map((m) => m.authorId)).toEqual([there.id]);
+    conversationId = first;
+    await say('@helper hello');
+    expect(agentMessages().map((m) => m.authorId)).toEqual([here.id]);
+    expect(fake.requests.map((r) => r.model)).toEqual(['model-there', 'model-here']);
   });
 
   it('builds the transcript from the agent\'s point of view', async () => {
     const coder = await makeAgent('coder');
     const reviewer = await makeAgent('reviewer');
-    agentService.addMember(conversationId, coder.id);
-    agentService.addMember(conversationId, reviewer.id);
 
     fake.script = reply('coder says hi');
     await say('@coder start');
@@ -211,7 +215,6 @@ describe('agent replies', () => {
 
   it('keeps the partial reply when a run is stopped', async () => {
     const coder = await makeAgent('coder');
-    agentService.addMember(conversationId, coder.id);
     fake.script = hangAfter('Half an ans');
     app.sendUserMessage(conversationId, 'Go');
     const [running] = agentMessages();
@@ -226,7 +229,6 @@ describe('agent replies', () => {
 
   it('treats a stream that ends quietly after Stop as cancelled, not finished', async () => {
     const coder = await makeAgent('coder');
-    agentService.addMember(conversationId, coder.id);
     // Like the OpenAI SDK: aborting just ends the stream, no error is thrown.
     fake.script = (request) => {
       request.onText('Partial');
@@ -244,7 +246,6 @@ describe('agent replies', () => {
 
   it('stops runs in a conversation that is being deleted', async () => {
     const coder = await makeAgent('coder');
-    agentService.addMember(conversationId, coder.id);
     fake.script = hangAfter('...');
     app.sendUserMessage(conversationId, 'Go');
     app.deleteConversation(conversationId);
@@ -254,7 +255,6 @@ describe('agent replies', () => {
 
   it('turns provider failures into an error on the message', async () => {
     const coder = await makeAgent('coder');
-    agentService.addMember(conversationId, coder.id);
     fake.script = async (request) => {
       request.onText('Partial');
       throw new ProviderError('The API key was rejected. Check it in Settings.');
@@ -269,7 +269,6 @@ describe('agent replies', () => {
 
   it('reports refusals, cut-off replies and empty replies', async () => {
     const coder = await makeAgent('coder');
-    agentService.addMember(conversationId, coder.id);
 
     fake.script = async () => ({ stopReason: 'refusal', usage: null });
     await say('one');
@@ -292,7 +291,6 @@ describe('agent replies', () => {
 
   it('retries an empty reply once and keeps the second answer', async () => {
     const coder = await makeAgent('coder');
-    agentService.addMember(conversationId, coder.id);
     fake.script = async (request, call) => {
       if (call === 2) request.onText('second try');
       return { stopReason: 'end', usage: null };
@@ -306,7 +304,6 @@ describe('agent replies', () => {
     const noKey = await realFactory.create({ kind: 'anthropic', name: 'No key' });
     const coder = await makeAgent('coder', { providerId: noKey.id });
     runner = new AgentRunner(db, events, realFactory, changeSets, tasks, { flushIntervalMs: 1 });
-    agentService.addMember(conversationId, coder.id);
     const trigger = app.messages.create({ conversationId, authorKind: 'user', content: 'Hi' });
     runner.handleUserMessage(trigger);
     await runner.idle();
@@ -320,7 +317,6 @@ describe('agent replies', () => {
 
   it('marks replies left streaming by a previous session as interrupted', async () => {
     const coder = await makeAgent('coder');
-    agentService.addMember(conversationId, coder.id);
     fake.script = hangAfter('...');
     app.sendUserMessage(conversationId, 'Go');
     runner.shutdown(); // the app quits mid-reply
@@ -343,7 +339,6 @@ describe('tool use', () => {
 
   it('runs tools in a loop and keeps the changes pending for approval', async () => {
     const coder = await makeAgent('coder');
-    agentService.addMember(conversationId, coder.id);
     fake.script = async (request, n) => {
       if (n === 1) {
         request.onText('Reading.');
@@ -395,7 +390,6 @@ describe('tool use', () => {
   it('applies right away in auto mode', async () => {
     app.updateWorkspace(app.workspaces.list()[0]!.id, { approvalMode: 'auto' });
     const coder = await makeAgent('coder');
-    agentService.addMember(conversationId, coder.id);
     fake.script = async (request, n) => {
       if (n === 1) return { stopReason: 'tool_use', toolCalls: [toolCall('t1', 'write_file', { path: 'README.md', content: 'auto' })] };
       request.onText('Written.');
@@ -409,7 +403,6 @@ describe('tool use', () => {
 
   it('asks for a summary without tools when the step limit is reached', async () => {
     const coder = await makeAgent('coder', { maxSteps: 2 });
-    agentService.addMember(conversationId, coder.id);
     fake.script = async (request) => {
       if (request.toolChoice === 'none') {
         request.onText('Summary: I looked around.');
@@ -426,7 +419,6 @@ describe('tool use', () => {
 
   it('understands a tool call written as text', async () => {
     const coder = await makeAgent('coder');
-    agentService.addMember(conversationId, coder.id);
     fake.script = async (request, n) => {
       if (n === 1) {
         request.onText('{"name": "read_file", "arguments": {"path": "README.md"}}');
@@ -443,7 +435,6 @@ describe('tool use', () => {
 
   it('never runs a tool call cut off at the output limit', async () => {
     const coder = await makeAgent('coder');
-    agentService.addMember(conversationId, coder.id);
     fake.script = async () => ({ stopReason: 'max_tokens', toolCalls: [toolCall('t1', 'write_file', { path: 'README.md', content: 'trunc' })] });
     await say('Write a lot');
     expect(fake.requests).toHaveLength(1);
@@ -464,7 +455,6 @@ describe('tool use', () => {
 
   it('keeps the changes of a stopped run for review', async () => {
     const coder = await makeAgent('coder');
-    agentService.addMember(conversationId, coder.id);
     fake.script = async (request, n) => {
       if (n === 1) return { stopReason: 'tool_use', toolCalls: [toolCall('t1', 'write_file', { path: 'new.txt', content: 'x' })] };
       return hangAfter('working')(request, n) as Promise<ScriptResult>;
@@ -480,7 +470,6 @@ describe('tool use', () => {
 
   it('does not let a pending set be applied while an agent builds on it', async () => {
     const coder = await makeAgent('coder');
-    agentService.addMember(conversationId, coder.id);
     fake.script = async (request, n) => {
       if (n === 1) return { stopReason: 'tool_use', toolCalls: [toolCall('t1', 'write_file', { path: 'a.txt', content: 'a' })] };
       request.onText('ok');
@@ -561,7 +550,6 @@ describe('running commands', () => {
 
   async function commander() {
     const agent = await makeAgent('coder', { canRunCommands: true });
-    agentService.addMember(conversationId, agent.id);
     return agent;
   }
 
@@ -848,9 +836,10 @@ describe('agents talking to each other', () => {
   it('lets an agent hand over to another agent in the conversation', async () => {
     const coder = await makeAgent('coder');
     const reviewer = await makeAgent('reviewer');
+    const { id: here, workspaceId } = app.conversations.get(conversationId)!;
+    conversationId = app.createConversation(workspaceId, 'Elsewhere').id;
     await makeAgent('outsider');
-    agentService.addMember(conversationId, coder.id);
-    agentService.addMember(conversationId, reviewer.id);
+    conversationId = here;
     fake.script = byAgent((name) =>
       name === 'coder' ? 'Done. @reviewer please check. Not you, @outsider, and not me, @coder.' : 'Looks good.'
     );
@@ -869,8 +858,6 @@ describe('agents talking to each other', () => {
   it('stops agents that keep handing over to each other', async () => {
     const ping = await makeAgent('ping');
     const pong = await makeAgent('pong');
-    agentService.addMember(conversationId, ping.id);
-    agentService.addMember(conversationId, pong.id);
     fake.script = byAgent((name) => (name === 'ping' ? 'Over to you, @pong.' : 'Back to you, @ping.'));
     await say('@ping start');
 
@@ -888,7 +875,7 @@ describe('agents talking to each other', () => {
 
   it('limits how many replies one message can lead to', async () => {
     const names = ['a1', 'a2', 'a3', 'a4'];
-    for (const name of names) agentService.addMember(conversationId, (await makeAgent(name)).id);
+    for (const name of names) await makeAgent(name);
     // Everyone asks everyone else, so the chain fans out quickly.
     fake.script = byAgent((name) => names.filter((n) => n !== name).map((n) => `@${n}`).join(' '));
     await say('@a1 go');
@@ -900,8 +887,6 @@ describe('agents talking to each other', () => {
   it('only passes on finished replies', async () => {
     const coder = await makeAgent('coder');
     const reviewer = await makeAgent('reviewer');
-    agentService.addMember(conversationId, coder.id);
-    agentService.addMember(conversationId, reviewer.id);
     fake.script = async (request) => {
       request.onText('Half done, @reviewer');
       throw new ProviderError('Rate limited.');
@@ -951,7 +936,6 @@ describe('tasks', () => {
   it('gives agents task tools and shows them the open tasks', async () => {
     const coder = await makeAgent('coder');
     const reviewer = await makeAgent('reviewer');
-    agentService.addMember(conversationId, coder.id);
     tasks.create(workspaceId(), { title: 'Existing task', assignee: { kind: 'user' } });
     fake.script = async (request, n) => {
       if (n === 1) {
@@ -969,7 +953,7 @@ describe('tasks', () => {
       request.onText('Planned.');
       return { stopReason: 'end' };
     };
-    await say('Plan the work');
+    await say('@coder plan the work');
 
     expect(fake.requests[0]!.system).toContain('Open tasks:\n#1 [to do] Existing task (the user)');
     const results = (fake.requests[1]!.messages.at(-1) as { results: { content: string; isError: boolean }[] }).results;
@@ -983,6 +967,36 @@ describe('tasks', () => {
     expect(listed).toBe('#1 [in progress] Existing task (the user)\n#2 [to do] Review the parser (@reviewer)\n    Focus on errors');
     expect(tasks.list(workspaceId())[1]).toMatchObject({ createdBy: '@coder', conversationId, assignee: { kind: 'agent', agentId: reviewer.id } });
     expect(runner.steps(agentMessages()[0]!.runId!).map((s) => s.target)).toEqual(['Review the parser', '#1 → doing', '#9 → done', 'Nope', 'open']);
+  });
+});
+
+describe('tasks across departments', () => {
+  it('prefers the agent of the own department, then the only one with that name', async () => {
+    const workspaceId = app.workspaces.list()[0]!.id;
+    const general = conversationId;
+    const coder = await makeAgent('coder');
+    const writer = await makeAgent('writer');
+    const backend = app.createConversation(workspaceId, 'Backend').id;
+    conversationId = backend;
+    const backendCoder = await makeAgent('coder');
+    const design = app.createConversation(workspaceId, 'Design').id;
+
+    const assigneeFrom = (conversation: string, name: string) =>
+      tasks.forAgent(workspaceId, conversation, 'x').create({ title: 'T', assignee: name }).assignee;
+    expect(assigneeFrom(general, '@coder')).toMatchObject({ agentId: coder.id, department: 'General' });
+    expect(assigneeFrom(backend, '@Coder')).toMatchObject({ agentId: backendCoder.id, department: 'Backend' });
+    expect(assigneeFrom(backend, 'writer')).toMatchObject({ agentId: writer.id });
+    expect(() => assigneeFrom(design, 'coder')).toThrow(/Several departments have an agent named @coder/);
+
+    // Agents see which department an agent from elsewhere is in.
+    await say('@coder hi');
+    expect(fake.requests[0]!.system).toContain('#1 [to do] T (@coder in #General)\n#2 [to do] T (@coder)\n#3 [to do] T (@writer in #General)');
+  });
+
+  it('refuses to assign a task to an agent of another workspace', async () => {
+    const coder = await makeAgent('coder');
+    const other = app.addWorkspace(fs.mkdtempSync(path.join(tmp, 'other-')));
+    expect(() => tasks.create(other.id, { title: 'T', assignee: { kind: 'agent', agentId: coder.id } })).toThrow(/not found in this workspace/);
   });
 });
 
@@ -1062,7 +1076,6 @@ describe('images', () => {
 
   it('accepts a message with only an image, and checks what it is given', async () => {
     const agent = await makeAgent('vision');
-    agentService.addMember(conversationId, agent.id);
     expect(app.sendUserMessage(conversationId, '  ', [{ name: 'a.png', data: png(2) }]).content).toBe('');
     expect(() => app.sendUserMessage(conversationId, 'hi', [{ name: 'notes.txt', data: new TextEncoder().encode('hello') }])).toThrow(
       'notes.txt is not a PNG, JPEG, GIF or WebP image.'
@@ -1105,7 +1118,7 @@ describe('images', () => {
 describe('agent settings', () => {
   it('validates names and keeps them unique regardless of case', async () => {
     await makeAgent('coder');
-    await expect(makeAgent('Coder')).rejects.toThrow(/already an agent named @coder/);
+    await expect(makeAgent('Coder')).rejects.toThrow(/already an agent named @coder in this department/);
     await expect(makeAgent('2fast')).rejects.toThrow(UserError);
     await expect(makeAgent('has space')).rejects.toThrow(UserError);
     expect((await makeAgent('@qa-bot')).name).toBe('qa-bot');
@@ -1123,9 +1136,36 @@ describe('agent settings', () => {
     expect(agentService.agents.get(agent.id)!.providerId).toBeNull();
   });
 
-  it('removing an agent takes it out of conversations but keeps its messages', async () => {
+  it('only uses general providers and those of its own workspace', async () => {
+    const [own] = app.workspaces.list();
+    const folder = fs.mkdtempSync(path.join(tmp, 'other-'));
+    const other = app.addWorkspace(folder);
+    const general = await providers.create({ kind: 'anthropic', name: 'General', apiKey: 'k1' });
+    const mine = await providers.create({ workspaceId: own!.id, kind: 'anthropic', name: 'Mine', apiKey: 'k2' });
+    const theirs = await providers.create({ workspaceId: other.id, kind: 'anthropic', name: 'Theirs', apiKey: 'k3' });
+    expect([general, mine, theirs].map((p) => p.workspaceId)).toEqual([null, own!.id, other.id]);
+
+    await makeAgent('a', { providerId: general.id });
+    const b = await makeAgent('b', { providerId: mine.id });
+    await expect(makeAgent('c', { providerId: theirs.id })).rejects.toThrow('The provider Theirs belongs to another workspace.');
+    expect(() => agentService.update(b.id, { providerId: theirs.id })).toThrow(/another workspace/);
+    await expect(providers.create({ workspaceId: 'missing', kind: 'anthropic', name: 'X' })).rejects.toThrow('Workspace not found.');
+  });
+
+  it('lists the agents of one workspace, and removes them with their department', async () => {
+    const workspaceId = app.workspaces.list()[0]!.id;
+    const general = conversationId;
+    await makeAgent('zoe');
+    conversationId = app.createConversation(workspaceId, 'Backend').id;
+    await makeAgent('adam');
+    expect(agentService.list(workspaceId).map((a) => a.name)).toEqual(['adam', 'zoe']);
+    expect(agentService.list(null)).toEqual([]);
+    app.deleteConversation(conversationId);
+    expect(agentService.list(workspaceId).map((a) => a.conversationId)).toEqual([general]);
+  });
+
+  it('removing an agent takes it out of its department but keeps its messages', async () => {
     const coder = await makeAgent('coder');
-    agentService.addMember(conversationId, coder.id);
     await say('Hi');
     agentService.remove(coder.id);
     expect(agentService.members(conversationId)).toEqual([]);
@@ -1143,6 +1183,17 @@ describe('providers', () => {
     expect((await providers.setApiKey(provider.id, null)).hasApiKey).toBe(false);
     await providers.remove(provider.id);
     expect(await providers.list()).toEqual([]);
+  });
+
+  it('deletes the keys of a removed workspace, and only those', async () => {
+    const workspaceId = app.workspaces.list()[0]!.id;
+    const general = await providers.create({ kind: 'openai', name: 'General', apiKey: 'k1' });
+    const own = await providers.create({ workspaceId, kind: 'openai', name: 'Own', apiKey: 'k2' });
+    const services = new AppServices(db, events, { beforeWorkspaceRemoved: (id) => void providers.forgetWorkspace(id) });
+    services.removeWorkspace(workspaceId);
+    await vi.waitFor(() => expect(secrets.values.has(providerSecretId(own.id))).toBe(false));
+    expect((await providers.list()).map((p) => p.id)).toEqual([general.id]);
+    expect(secrets.values.get(providerSecretId(general.id))).toBe('k1');
   });
 
   it('checks base URLs', async () => {

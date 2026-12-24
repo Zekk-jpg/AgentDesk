@@ -102,7 +102,7 @@ describe('messages', () => {
     expect(msg).toMatchObject({ content: 'hi there', authorKind: 'user', authorId: null, status: 'complete' });
     expect(events.events.at(-1)).toEqual({ type: 'message.created', message: msg });
     expect(() => services.sendUserMessage(conv!.id, '   ')).toThrow(/empty/);
-    expect(() => services.sendUserMessage('missing', 'x')).toThrow(/Conversation not found/);
+    expect(() => services.sendUserMessage('missing', 'x')).toThrow(/Department not found/);
   });
 
   it('pages back through history in chronological order', () => {

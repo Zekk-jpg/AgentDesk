@@ -621,7 +621,7 @@ code {
   background: color-mix(in srgb, var(--muted) 15%, transparent);
 }
 
-/* ---- agents in a conversation ---- */
+/* ---- agents in a department ---- */
 
 .agents-bar {
   display: flex;
@@ -636,10 +636,22 @@ code {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 1px 4px 1px 8px;
+  padding: 1px 4px 1px 2px;
   border-radius: 999px;
   font-size: 13px;
   background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.chip-name {
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  padding: 0 4px 0 6px;
+}
+
+.chip-name:hover {
+  text-decoration: underline;
 }
 
 .chip-x {
@@ -655,9 +667,79 @@ code {
   color: var(--error);
 }
 
-.add-agent {
-  font-size: 13px;
-  padding: 2px 6px;
+.dialog {
+  width: min(720px, calc(100vw - 40px));
+  max-height: calc(100vh - 40px);
+  overflow: auto;
+  padding: 18px 20px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--text);
+}
+
+.dialog::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+
+.dialog .sub-form {
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+
+.model-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.model-list {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  max-height: 200px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.model-list li {
+  padding: 3px 6px;
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+}
+
+.model-list li[role='option'] {
+  cursor: pointer;
+}
+
+.model-list li.active,
+.model-list li[role='option']:hover {
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+}
+
+.model-list li[aria-selected='true'] {
+  font-weight: 600;
+}
+
+.model-picker .add-provider {
+  align-self: flex-start;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+/* Providers in the narrow workspace panel. */
+.details .key-row {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.details .item-list:empty {
+  margin: 0;
 }
 
 /* ---- agent replies ---- */

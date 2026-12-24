@@ -47,13 +47,11 @@ const api: AgentDeskApi = {
     serverLog: (id) => invoke(IpcChannel.providersServerLog, id)
   },
   agents: {
-    list: () => invoke(IpcChannel.agentsList),
-    create: (input) => invoke(IpcChannel.agentsCreate, input),
+    list: (workspaceId) => invoke(IpcChannel.agentsList, workspaceId),
+    create: (conversationId, input) => invoke(IpcChannel.agentsCreate, conversationId, input),
     update: (id, changes) => invoke(IpcChannel.agentsUpdate, id, changes),
     remove: (id) => invoke(IpcChannel.agentsRemove, id),
-    members: (conversationId) => invoke(IpcChannel.agentsMembers, conversationId),
-    addMember: (conversationId, agentId) => invoke(IpcChannel.agentsAddMember, conversationId, agentId),
-    removeMember: (conversationId, agentId) => invoke(IpcChannel.agentsRemoveMember, conversationId, agentId)
+    members: (conversationId) => invoke(IpcChannel.agentsMembers, conversationId)
   },
   runs: {
     cancel: (runId) => invoke(IpcChannel.runsCancel, runId),

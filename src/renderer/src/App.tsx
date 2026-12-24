@@ -110,6 +110,7 @@ export function App() {
           onTab={setPanelTab}
           openChangeSetId={openChangeSetId}
           onOpenChangeSet={setOpenChangeSetId}
+          onOpenConversation={(conversationId) => select({ workspaceId: workspace.id, conversationId })}
         />
       )}
     </div>
@@ -122,7 +123,7 @@ function EmptyState({ hasWorkspaces, onAddWorkspace }: { hasWorkspaces: boolean;
       <h1>Welcome to AgentDesk</h1>
       <p className="muted">
         {hasWorkspaces
-          ? 'Choose a conversation on the left, or add another project folder.'
+          ? 'Choose a department on the left, or add another project folder.'
           : 'Add a project folder as a workspace to get started. Your files stay where they are.'}
       </p>
       <button onClick={() => void onAddWorkspace()}>Add workspace…</button>

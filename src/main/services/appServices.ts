@@ -24,6 +24,8 @@ export interface AppServiceHooks {
   afterUserMessage?(message: Message): void;
   /** These conversations are about to be deleted (stop anything running in them). */
   beforeConversationsRemoved?(conversationIds: string[]): void;
+  /** This workspace is about to be deleted, with its providers (clean up what isn't in the database). */
+  beforeWorkspaceRemoved?(workspaceId: string): void;
 }
 
 export function cleanName(value: string, what: string): string {
@@ -139,6 +141,7 @@ export class AppServices {
   removeWorkspace(id: string): void {
     const workspace = this.workspaces.get(id);
     this.hooks.beforeConversationsRemoved?.(this.conversations.listByWorkspace(id).map((c) => c.id));
+    this.hooks.beforeWorkspaceRemoved?.(id);
     if (!this.workspaces.delete(id)) return;
     this.events.emit({ type: 'workspace.removed', workspaceId: id });
     this.audit.record({
@@ -156,13 +159,13 @@ export class AppServices {
 
   createConversation(workspaceId: string, title: string): Conversation {
     if (!this.workspaces.get(workspaceId)) throw new UserError('Workspace not found.');
-    const conversation = this.conversations.create(workspaceId, cleanName(title, 'Conversation title'));
+    const conversation = this.conversations.create(workspaceId, cleanName(title, 'Department name'));
     this.events.emit({ type: 'conversation.changed', workspaceId, conversationId: conversation.id });
     return conversation;
   }
 
   renameConversation(id: string, title: string): Conversation {
-    const conversation = this.conversations.rename(id, cleanName(title, 'Conversation title'));
+    const conversation = this.conversations.rename(id, cleanName(title, 'Department name'));
     this.events.emit({ type: 'conversation.changed', workspaceId: conversation.workspaceId, conversationId: id });
     return conversation;
   }
@@ -187,7 +190,7 @@ export class AppServices {
     if (!text && checked.length === 0) throw new UserError('Message cannot be empty.');
     if (text.length > MAX_MESSAGE_LENGTH) throw new UserError('Message is too long.');
     const conversation = this.conversations.get(conversationId);
-    if (!conversation) throw new UserError('Conversation not found.');
+    if (!conversation) throw new UserError('Department not found.');
 
     const message = transaction(this.db, () => {
       const created = this.messages.create({ conversationId, authorKind: 'user', content: text });

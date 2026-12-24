@@ -145,7 +145,9 @@ describe('activity log', () => {
 
   it('records what agents may do, and other agent changes by name', async () => {
     const provider = await providers.create({ kind: 'anthropic', name: 'Claude', apiKey: 'sk-secret-value' });
-    const agent = agents.create({ name: 'coder', description: '', systemPrompt: '', providerId: provider.id, model: 'm1' });
+    const workspace = app.addWorkspace(root);
+    const department = app.conversations.listByWorkspace(workspace.id)[0]!.id;
+    const agent = agents.create(department, { name: 'coder', description: '', systemPrompt: '', providerId: provider.id, model: 'm1' });
     agents.update(agent.id, { canRunCommands: true });
     agents.update(agent.id, { canRunCommands: true }); // unchanged: no entry
     agents.update(agent.id, { model: 'm2', systemPrompt: 'Be brief.' });
@@ -153,13 +155,14 @@ describe('activity log', () => {
     agents.remove(agent.id);
 
     expect(entries({ category: 'agents' })).toEqual([
-      ['agent.created', 'user', 'Created @coder: can read and change files'],
-      ['agent.access', 'user', 'Changed what @coder may do: can read and change files, can ask to run commands'],
-      ['agent.changed', 'user', "Changed @coder's instructions, model"],
-      ['agent.access', 'user', 'Changed what @builder may do: can read files'],
-      ['agent.renamed', 'user', 'Renamed @coder to @builder'],
-      ['agent.removed', 'user', 'Removed @builder']
+      ['agent.created', 'user', 'Added @coder: can read and change files (#General)'],
+      ['agent.access', 'user', 'Changed what @coder may do: can read and change files, can ask to run commands (#General)'],
+      ['agent.changed', 'user', "Changed @coder's instructions, model (#General)"],
+      ['agent.access', 'user', 'Changed what @builder may do: can read files (#General)'],
+      ['agent.renamed', 'user', 'Renamed @coder to @builder (#General)'],
+      ['agent.removed', 'user', 'Removed @builder (#General)']
     ]);
+    expect(entries({ category: 'agents', workspaceId: workspace.id })).toHaveLength(6);
     expect(describeAccess({ toolAccess: 'read', canRunCommands: true })).toBe('can read files');
   });
 

@@ -208,8 +208,15 @@ const deleteFile = define({
 
 const STATUS_LABEL: Record<Task['status'], string> = { todo: 'to do', doing: 'in progress', done: 'done' };
 
-export function describeTask(task: Task): string {
-  const who = !task.assignee ? 'unassigned' : task.assignee.kind === 'user' ? 'the user' : `@${task.assignee.name}`;
+/** `conversationId`: where it is read; agents of other departments are named with theirs. */
+export function describeTask(task: Task, conversationId: string): string {
+  const { assignee } = task;
+  let who = 'unassigned';
+  if (assignee?.kind === 'user') who = 'the user';
+  else if (assignee) {
+    const elsewhere = assignee.department !== null && assignee.conversationId !== conversationId;
+    who = `@${assignee.name}${elsewhere ? ` in #${assignee.department}` : ''}`;
+  }
   const notes = task.notes ? `\n    ${task.notes.replace(/\n/g, '\n    ')}` : '';
   return `#${task.number} [${STATUS_LABEL[task.status]}] ${task.title} (${who})${notes}`;
 }
@@ -229,9 +236,10 @@ const listTasks = define({
   group: 'tasks',
   target: (i) => i.status,
   run(ctx, input) {
-    const tasks = needTasks(ctx).list(input.status);
+    const access = needTasks(ctx);
+    const tasks = access.list(input.status);
     if (tasks.length === 0) return ok('No tasks.', 'no tasks');
-    return ok(tasks.map(describeTask).join('\n'), `${tasks.length} tasks`);
+    return ok(tasks.map((t) => describeTask(t, access.conversationId)).join('\n'), `${tasks.length} tasks`);
   }
 });
 
@@ -260,8 +268,9 @@ const updateTask = define({
   group: 'tasks',
   target: (i) => `#${i.task}${i.status ? ` → ${i.status}` : ''}`,
   run(ctx, { task, ...changes }) {
-    const updated = needTasks(ctx).update(task, changes);
-    return ok(`Updated: ${describeTask(updated)}`, STATUS_LABEL[updated.status]);
+    const access = needTasks(ctx);
+    const updated = access.update(task, changes);
+    return ok(`Updated: ${describeTask(updated, access.conversationId)}`, STATUS_LABEL[updated.status]);
   }
 });
 

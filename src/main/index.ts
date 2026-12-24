@@ -159,7 +159,11 @@ if (!app.requestSingleInstanceLock()) {
     agentRunner.recoverInterrupted();
     const services = new AppServices(db, broadcast, {
       afterUserMessage: (message) => agentRunner.handleUserMessage(message),
-      beforeConversationsRemoved: (ids) => agentRunner.cancelConversations(ids)
+      beforeConversationsRemoved: (ids) => agentRunner.cancelConversations(ids),
+      beforeWorkspaceRemoved: (id) =>
+        void providers
+          .forgetWorkspace(id)
+          .catch((error: unknown) => console.error('[providers] removing a workspace\'s keys failed:', error))
     });
     updates = new UpdateService(db, broadcast, createUpdater(), {
       currentVersion: app.getVersion(),

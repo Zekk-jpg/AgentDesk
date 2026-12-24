@@ -89,7 +89,7 @@ function WorkspaceItem(props: {
             />
           ) : (
             <button className="conv add" onClick={() => setAdding(true)}>
-              + New conversation
+              + New department
             </button>
           )}
         </div>
@@ -118,12 +118,12 @@ function NewConversationForm({ workspaceId, onDone }: { workspaceId: string; onD
     <form className="inline-form" onSubmit={submit}>
       <input
         autoFocus
-        placeholder="Conversation name"
+        placeholder="Department name"
         value={title}
         onChange={(e) => setTitle(e.target.value)}
         onKeyDown={(e) => e.key === 'Escape' && onDone(null)}
         onBlur={() => !title.trim() && onDone(null)}
-        aria-label="New conversation name"
+        aria-label="New department name"
       />
       {error && <p className="error small">{error}</p>}
     </form>

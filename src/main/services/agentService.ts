@@ -1,4 +1,4 @@
-import type { Agent } from '../../shared/domain';
+import type { Agent, Conversation } from '../../shared/domain';
 import type { Db } from '../db/sqlite';
 import { AgentRepository, type AgentFields } from '../repositories/agentRepository';
 import { ConversationRepository } from '../repositories/conversationRepository';
@@ -47,6 +47,10 @@ const FIELD_NAMES: Partial<Record<keyof AgentFields, string>> = {
   maxSteps: 'step limit'
 };
 
+/**
+ * Agents belong to a department (a conversation): the same model can have another role, name and
+ * permissions in each.
+ */
 export class AgentService {
   readonly agents: AgentRepository;
   private readonly audit: AuditLog;
@@ -63,19 +67,27 @@ export class AgentService {
     this.audit = new AuditLog(db, events);
   }
 
-  private record(action: string, summary: string, detail: string | null = null): void {
-    this.audit.record({ category: 'agents', action, actor: 'user', summary, detail });
+  private record(agent: Pick<Agent, 'conversationId'>, action: string, summary: string, detail: string | null = null): void {
+    const department = agent.conversationId ? this.conversations.get(agent.conversationId) : null;
+    this.audit.record({
+      workspaceId: department?.workspaceId,
+      category: 'agents',
+      action,
+      actor: 'user',
+      summary: department ? `${summary} (#${department.title})` : summary,
+      detail
+    });
   }
 
-  private validate(fields: Partial<AgentFields>, selfId?: string): Partial<AgentFields> {
+  private validate(fields: Partial<AgentFields>, department: Conversation | null, selfId?: string): Partial<AgentFields> {
     const out: Partial<AgentFields> = {};
     if (fields.name !== undefined) {
       const name = fields.name.trim().replace(/^@/, '');
       if (!AGENT_NAME_PATTERN.test(name)) {
         throw new UserError('Agent names start with a letter and use only letters, digits, "-" and "_" (max 32).');
       }
-      const clash = this.agents.findByName(name);
-      if (clash && clash.id !== selfId) throw new UserError(`There is already an agent named @${clash.name}.`);
+      const clash = department && this.agents.findByName(department.id, name);
+      if (clash && clash.id !== selfId) throw new UserError(`There is already an agent named @${clash.name} in this department.`);
       out.name = name;
     }
     if (fields.description !== undefined) {
@@ -87,7 +99,14 @@ export class AgentService {
       out.systemPrompt = fields.systemPrompt.trim();
     }
     if (fields.providerId !== undefined) {
-      if (fields.providerId !== null && !this.providers.get(fields.providerId)) throw new UserError('Provider not found.');
+      if (fields.providerId !== null) {
+        const provider = this.providers.get(fields.providerId);
+        if (!provider) throw new UserError('Provider not found.');
+        // One workspace's key is never used for another's work.
+        if (provider.workspaceId !== null && provider.workspaceId !== department?.workspaceId) {
+          throw new UserError(`The provider ${provider.name} belongs to another workspace.`);
+        }
+      }
       out.providerId = fields.providerId;
     }
     if (fields.model !== undefined) {
@@ -113,35 +132,48 @@ export class AgentService {
     return out;
   }
 
-  list(): Agent[] {
-    return this.agents.list();
+  /** The agents of a workspace's departments, or (with null) those in no department. */
+  list(workspaceId: string | null): Agent[] {
+    return workspaceId === null ? this.agents.listUnassigned() : this.agents.listByWorkspace(workspaceId);
+  }
+
+  /** A department's agents. */
+  members(conversationId: string): Agent[] {
+    return this.agents.listMembers(conversationId);
   }
 
   create(
+    conversationId: string,
     input: Omit<AgentFields, 'toolAccess' | 'canRunCommands' | 'maxSteps'> &
       Partial<Pick<AgentFields, 'toolAccess' | 'canRunCommands' | 'maxSteps'>>
   ): Agent {
     const fields: AgentFields = { toolAccess: 'write', canRunCommands: false, maxSteps: DEFAULT_MAX_STEPS, ...input };
-    const valid = this.validate(fields) as AgentFields;
+    const department = this.conversations.get(conversationId);
+    if (!department) throw new UserError('Department not found.');
+    const valid = this.validate(fields, department) as AgentFields;
     if (!valid.providerId) throw new UserError('Choose a provider.');
-    const agent = this.agents.create(valid);
+    const agent = this.agents.create(conversationId, valid);
     this.events.emit({ type: 'agents.changed' });
-    this.record('agent.created', `Created @${agent.name}: ${describeAccess(agent)}`, `Model: ${agent.model}`);
+    this.record(agent, 'agent.created', `Added @${agent.name}: ${describeAccess(agent)}`, `Model: ${agent.model}`);
     return agent;
   }
 
   update(id: string, changes: Partial<AgentFields>): Agent {
     const before = this.agents.get(id);
     if (!before) throw new UserError('Agent not found.');
-    const agent = this.agents.update(id, this.validate(changes, id));
+    const agent = this.agents.update(
+      id,
+      this.validate(changes, before.conversationId ? this.conversations.get(before.conversationId) : null, id)
+    );
     this.events.emit({ type: 'agents.changed' });
     if (describeAccess(before) !== describeAccess(agent)) {
-      this.record('agent.access', `Changed what @${agent.name} may do: ${describeAccess(agent)}`, `Before: ${describeAccess(before)}`);
+      this.record(agent, 'agent.access', `Changed what @${agent.name} may do: ${describeAccess(agent)}`, `Before: ${describeAccess(before)}`);
     }
-    if (before.name !== agent.name) this.record('agent.renamed', `Renamed @${before.name} to @${agent.name}`);
+    if (before.name !== agent.name) this.record(agent, 'agent.renamed', `Renamed @${before.name} to @${agent.name}`);
     const changed = (Object.keys(FIELD_NAMES) as (keyof AgentFields)[]).filter((key) => before[key] !== agent[key]);
     if (changed.length) {
       this.record(
+        agent,
         'agent.changed',
         `Changed @${agent.name}'s ${changed.map((key) => FIELD_NAMES[key]).join(', ')}`,
         changed.includes('model') ? `Model: ${agent.model}` : null
@@ -150,33 +182,11 @@ export class AgentService {
     return agent;
   }
 
-  /** Removes the agent from every conversation; its past messages stay, under its old name. */
+  /** Removes the agent; its past messages stay, under its old name. */
   remove(id: string): void {
-    const conversationIds = this.agents.conversationsOf(id);
     const agent = this.agents.get(id);
-    if (!this.agents.delete(id)) return;
-    if (agent) this.record('agent.removed', `Removed @${agent.name}`);
+    if (!agent || !this.agents.delete(id)) return;
+    this.record(agent, 'agent.removed', `Removed @${agent.name}`);
     this.events.emit({ type: 'agents.changed' });
-    for (const conversationId of conversationIds) {
-      this.events.emit({ type: 'conversation.agents.changed', conversationId });
-    }
-  }
-
-  members(conversationId: string): Agent[] {
-    return this.agents.listMembers(conversationId);
-  }
-
-  addMember(conversationId: string, agentId: string): void {
-    if (!this.conversations.get(conversationId)) throw new UserError('Conversation not found.');
-    if (!this.agents.get(agentId)) throw new UserError('Agent not found.');
-    if (this.agents.addMember(conversationId, agentId)) {
-      this.events.emit({ type: 'conversation.agents.changed', conversationId });
-    }
-  }
-
-  removeMember(conversationId: string, agentId: string): void {
-    if (this.agents.removeMember(conversationId, agentId)) {
-      this.events.emit({ type: 'conversation.agents.changed', conversationId });
-    }
   }
 }

@@ -29,6 +29,8 @@ export type ProviderKind = 'anthropic' | 'openai' | 'openai-compatible';
 
 export interface Provider {
   id: string;
+  /** The workspace it belongs to; null for a general one, usable in every workspace. */
+  workspaceId: string | null;
   kind: ProviderKind;
   name: string;
   /** Null means the kind's default endpoint. */
@@ -46,7 +48,12 @@ export type ToolAccess = 'none' | 'read' | 'write';
 
 export interface Agent {
   id: string;
-  /** Unique handle used in @mentions: letters, digits, '-' and '_'. */
+  /**
+   * The conversation (department) it works in. Null only for agents from versions where agents
+   * were shared, that were in no conversation: they can't answer, only be copied from.
+   */
+  conversationId: string | null;
+  /** Handle used in @mentions, unique in its department: letters, digits, '-' and '_'. */
   name: string;
   description: string;
   systemPrompt: string;
@@ -278,7 +285,14 @@ export type ApplyResult = { ok: true } | { ok: false; conflicts: Conflict[] };
 export type TaskStatus = 'todo' | 'doing' | 'done';
 
 /** Who a task is for: the person using AgentDesk, or an agent. */
-export type TaskAssignee = { kind: 'user' } | { kind: 'agent'; agentId: string; name: string };
+export type TaskAssignee = { kind: 'user' } | {
+      kind: 'agent';
+      agentId: string;
+      name: string;
+      /** The department it works in: names are unique only within one. */
+      conversationId: string | null;
+      department: string | null;
+    };
 
 /** A task on a workspace's board. Numbers (#1, #2, ...) are per workspace and never reused. */
 export interface Task {
@@ -303,7 +317,6 @@ export type AppEvent =
   | { type: 'workspace.removed'; workspaceId: string }
   | { type: 'conversation.changed'; workspaceId: string; conversationId: string }
   | { type: 'conversation.removed'; workspaceId: string; conversationId: string }
-  | { type: 'conversation.agents.changed'; conversationId: string }
   | { type: 'message.created'; message: Message }
   /** Sent while a reply streams (with the full text so far) and when it finishes. */
   | { type: 'message.updated'; message: Message }

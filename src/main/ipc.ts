@@ -183,6 +183,7 @@ export function registerIpc(deps: IpcDeps): void {
     z.tuple([
       z
         .object({
+          workspaceId: id.nullable().optional(),
           kind: providerKind,
           name: z.string().max(500),
           baseUrl: baseUrl.optional(),
@@ -209,15 +210,11 @@ export function registerIpc(deps: IpcDeps): void {
   handle(IpcChannel.providersServerLog, z.tuple([id]), ([providerId]) => providers.serverLog(providerId));
 
   // ---- agents ----
-  handle(IpcChannel.agentsList, z.tuple([]), () => agents.list());
-  handle(IpcChannel.agentsCreate, z.tuple([agentFields]), ([input]) => agents.create(input));
+  handle(IpcChannel.agentsList, z.tuple([id.nullable()]), ([workspaceId]) => agents.list(workspaceId));
+  handle(IpcChannel.agentsCreate, z.tuple([id, agentFields]), ([conversationId, input]) => agents.create(conversationId, input));
   handle(IpcChannel.agentsUpdate, z.tuple([id, agentFields.partial()]), ([agentId, changes]) => agents.update(agentId, changes));
   handle(IpcChannel.agentsRemove, z.tuple([id]), ([agentId]) => agents.remove(agentId));
   handle(IpcChannel.agentsMembers, z.tuple([id]), ([conversationId]) => agents.members(conversationId));
-  handle(IpcChannel.agentsAddMember, z.tuple([id, id]), ([conversationId, agentId]) => agents.addMember(conversationId, agentId));
-  handle(IpcChannel.agentsRemoveMember, z.tuple([id, id]), ([conversationId, agentId]) =>
-    agents.removeMember(conversationId, agentId)
-  );
 
   // ---- runs ----
   handle(IpcChannel.runsCancel, z.tuple([id]), ([runId]) => {

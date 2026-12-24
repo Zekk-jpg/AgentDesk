@@ -19,7 +19,6 @@ describe('migrations', () => {
       'audit_events',
       'change_sets',
       'command_rules',
-      'conversation_agents',
       'conversation_summaries',
       'conversations',
       'file_changes',
@@ -52,6 +51,64 @@ describe('migrations', () => {
     db.exec(`UPDATE messages SET status = 'cancelled' WHERE id = 'm1'`);
     db.exec(`DELETE FROM conversations WHERE id = 'c'`);
     expect(db.prepare('SELECT COUNT(*) AS n FROM messages').get()).toEqual({ n: 0 });
+  });
+
+  it('gives each conversation its own agents, with their history, when migration 10 splits shared agents', () => {
+    const db = openSqlite(':memory:');
+    migrate(db, migrations.filter((m) => m.id <= 9));
+    db.exec(`
+      INSERT INTO workspaces VALUES ('w1', 'One', '/1', 'approval', 't', 't'), ('w2', 'Two', '/2', 'approval', 't', 't');
+      INSERT INTO conversations VALUES ('c1', 'w1', 'A', 't', 't'), ('c2', 'w1', 'B', 't', 't'), ('c3', 'w2', 'C', 't', 't');
+      INSERT INTO providers (id, kind, name, created_at, updated_at) VALUES ('p', 'openai', 'P', 't', 't');
+      INSERT INTO agents (id, name, system_prompt, provider_id, model, tool_access, can_run_commands, max_steps, created_at, updated_at)
+        VALUES ('coder', 'coder', 'Be brief.', 'p', 'm1', 'write', 1, 7, 't', 't'),
+               ('qa', 'qa', '', 'p', 'm2', 'read', 0, 25, 't', 't'),
+               ('spare', 'spare', '', NULL, 'm3', 'none', 0, 25, 't', 't');
+      INSERT INTO conversation_agents VALUES ('c1', 'qa', '1'), ('c1', 'coder', '2'), ('c2', 'coder', '3'), ('c3', 'coder', '4');
+      INSERT INTO agent_runs (id, conversation_id, agent_id, model, status, started_at)
+        VALUES ('r1', 'c1', 'coder', 'm1', 'complete', 't'), ('r2', 'c2', 'coder', 'm1', 'complete', 't'),
+               ('r3', 'c2', 'qa', 'm2', 'complete', 't');
+      INSERT INTO messages (id, conversation_id, author_kind, author_id, author_name, content, run_id, created_at)
+        VALUES ('m0', 'c2', 'user', NULL, NULL, 'hi', NULL, 't'), ('m1', 'c1', 'agent', 'coder', 'coder', 'x', 'r1', 't'),
+               ('m2', 'c2', 'agent', 'coder', 'coder', 'y', 'r2', 't');
+      INSERT INTO change_sets (id, workspace_id, conversation_id, agent_id, agent_name, status, created_at, updated_at)
+        VALUES ('s', 'w1', 'c2', 'coder', 'coder', 'applied', 't', 't');
+      INSERT INTO tasks (id, workspace_id, number, title, status, assignee_kind, assignee_agent_id, created_by, conversation_id, created_at, updated_at)
+        VALUES ('t1', 'w1', 1, 'from c2', 'todo', 'agent', 'coder', 'you', 'c2', 't', 't'),
+               ('t2', 'w2', 1, 'in w2', 'todo', 'agent', 'coder', 'you', NULL, 't', 't'),
+               ('t3', 'w2', 2, 'not in w2', 'todo', 'agent', 'spare', 'you', NULL, 't', 't'),
+               ('t4', 'w1', 2, 'mine', 'todo', 'user', NULL, 'you', NULL, 't', 't');
+    `);
+    expect(migrate(db)).toEqual([10]);
+
+    const agents = db.prepare('SELECT * FROM agents ORDER BY rowid').all();
+    expect(agents.map((a) => [a.conversation_id, a.name])).toEqual([
+      ['c1', 'qa'],
+      ['c1', 'coder'],
+      ['c2', 'coder'],
+      ['c3', 'coder'],
+      [null, 'spare']
+    ]);
+    const inC = (c: string) => agents.find((a) => a.conversation_id === c && a.name === 'coder')!;
+    expect(inC('c1').id).toBe('coder');
+    expect(new Set(agents.map((a) => a.id)).size).toBe(5);
+    expect(inC('c3')).toMatchObject({ system_prompt: 'Be brief.', provider_id: 'p', model: 'm1', tool_access: 'write', can_run_commands: 1, max_steps: 7 });
+
+    const column = (sql: string) => db.prepare(sql).all().map((r) => Object.values(r)[0]);
+    // Each run, message and change set points at the agent of its own conversation; an agent that
+    // had left the conversation keeps its history.
+    expect(column('SELECT agent_id FROM agent_runs ORDER BY id')).toEqual(['coder', inC('c2').id, 'qa']);
+    expect(column('SELECT author_id FROM messages ORDER BY id')).toEqual([null, 'coder', inC('c2').id]);
+    expect(column('SELECT agent_id FROM change_sets')).toEqual([inC('c2').id]);
+    expect(column('SELECT assignee_agent_id FROM tasks ORDER BY id')).toEqual([inC('c2').id, inC('c3').id, 'spare', null]);
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    expect(column("SELECT name FROM sqlite_master WHERE name IN ('agent_moves', 'run_agents', 'task_agents', 'agents_v10')")).toEqual([]);
+    expect(column('SELECT workspace_id FROM providers')).toEqual([null]);
+
+    // Names are unique per conversation, regardless of case; agents go with their conversation.
+    expect(() => db.exec("INSERT INTO agents (id, conversation_id, name, model, created_at, updated_at) VALUES ('x', 'c2', 'CODER', 'm', 't', 't')")).toThrow(/UNIQUE/);
+    db.exec("DELETE FROM conversations WHERE id = 'c2'");
+    expect(column('SELECT conversation_id FROM agents ORDER BY rowid')).toEqual(['c1', 'c1', 'c3', null]);
   });
 
   it('has unique, increasing migration ids', () => {

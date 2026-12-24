@@ -107,7 +107,8 @@ src/
     agent/tools.ts     the agent's file, command and task tools (zod schemas, results the model can act on)
     workspace/         path sandbox + a run's view of the files (changes kept off disk)
     services/          application logic (no Electron imports, unit-tested): workspaces,
-                       providers, agents, the agent runner (routing, tool loop, streaming,
+                       departments ("conversations" in the code), providers (general or per
+                       workspace), each department's agents, the agent runner (routing, tool loop, streaming,
                        cancel, agent-to-agent hand-over), change sets (apply / reject /
                        revert, conflicts), commands agents ask to run and allowed
                        commands, Git (status, commit, fetch/pull/push), the activity

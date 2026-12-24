@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import type { LocalServerState, Provider, ProviderKind } from '../../shared/domain';
+import type { LocalServerState, Provider, ProviderKind, Workspace } from '../../shared/domain';
 import { errorText, useLocalServers, useProviders } from './data';
 
 const START_COMMAND_HINT = 'e.g. ollama serve · vllm serve Qwen/Qwen2.5-7B-Instruct --port 8000';
@@ -27,26 +27,29 @@ export const KIND_LABEL: Record<ProviderKind, string> = {
   'openai-compatible': 'OpenAI-compatible'
 };
 
+/** General providers, for every workspace. */
 export function ProvidersSettings() {
   const providers = useProviders();
   const [adding, setAdding] = useState(false);
+  const general = providers.data?.filter((p) => p.workspaceId === null);
 
   return (
     <div className="card">
-      <h2>Providers</h2>
+      <h2>General providers</h2>
       <p className="muted">
-        Where agents get their models. API keys are encrypted by your operating system and stored only on this
+        Where agents get their models. These can be used in every workspace; to give a workspace its own API key, add a provider in its
+        Workspace tab instead. API keys are encrypted by your operating system and stored only on this
         computer; they can be replaced or removed, but never shown again.
       </p>
       {providers.isError && <p className="error">{errorText(providers.error)}</p>}
-      {providers.data?.length === 0 && !adding && <p className="muted">No providers yet.</p>}
+      {general?.length === 0 && !adding && <p className="muted">No general providers.</p>}
       <div className="item-list">
-        {providers.data?.map((provider) => (
+        {general?.map((provider) => (
           <ProviderRow key={provider.id} provider={provider} />
         ))}
       </div>
       {adding ? (
-        <NewProviderForm onDone={() => setAdding(false)} />
+        <NewProviderForm workspaceId={null} onDone={() => setAdding(false)} />
       ) : (
         <button onClick={() => setAdding(true)}>Add provider…</button>
       )}
@@ -54,7 +57,41 @@ export function ProvidersSettings() {
   );
 }
 
-function NewProviderForm({ onDone }: { onDone(): void }) {
+/** A workspace's own providers, in its Workspace tab. */
+export function WorkspaceProviders({ workspace }: { workspace: Workspace }) {
+  const providers = useProviders();
+  const [adding, setAdding] = useState(false);
+  const own = providers.data?.filter((p) => p.workspaceId === workspace.id) ?? [];
+  const general = providers.data?.filter((p) => p.workspaceId === null) ?? [];
+
+  return (
+    <section aria-labelledby="workspace-providers">
+      <h3 className="field-label" id="workspace-providers">
+        Providers (API keys)
+      </h3>
+      {providers.isError && <p className="error small">{errorText(providers.error)}</p>}
+      {providers.isSuccess && own.length === 0 && !adding && (
+        <p className="muted small">None of its own. Add one, such as OpenRouter, and its models can be used by agents in this workspace only.</p>
+      )}
+      <div className="item-list">
+        {own.map((provider) => (
+          <ProviderRow key={provider.id} provider={provider} />
+        ))}
+      </div>
+      {general.length > 0 && <p className="muted small">Also usable here, from Settings: {general.map((p) => p.name).join(', ')}.</p>}
+      {adding ? (
+        <NewProviderForm workspaceId={workspace.id} onDone={() => setAdding(false)} />
+      ) : (
+        <button className="secondary small-btn" onClick={() => setAdding(true)}>
+          Add provider…
+        </button>
+      )}
+    </section>
+  );
+}
+
+/** `workspaceId` null adds a general provider. `onDone` gets the new provider, or null when cancelled. */
+export function NewProviderForm({ workspaceId, onDone }: { workspaceId: string | null; onDone(created: Provider | null): void }) {
   const [presetId, setPresetId] = useState(PRESETS[0]!.id);
   const preset = PRESETS.find((p) => p.id === presetId)!;
   const [name, setName] = useState(preset.label);
@@ -76,17 +113,17 @@ function NewProviderForm({ onDone }: { onDone(): void }) {
     setBusy(true);
     setError(null);
     try {
-      await window.agentDesk.providers.create({
+      const created = await window.agentDesk.providers.create({
+        workspaceId,
         kind: preset.kind,
         name,
         baseUrl: preset.editableUrl ? baseUrl : preset.baseUrl,
         apiKey: apiKey.trim() || null,
         ...(preset.editableUrl && { startCommand: startCommand.trim() || null })
       });
-      onDone();
+      onDone(created);
     } catch (err) {
       setError(errorText(err));
-    } finally {
       setBusy(false);
     }
   };
@@ -143,7 +180,7 @@ function NewProviderForm({ onDone }: { onDone(): void }) {
         <button type="submit" disabled={busy || !name.trim() || (preset.keyRequired && !apiKey.trim())}>
           Add provider
         </button>
-        <button type="button" className="secondary" onClick={onDone}>
+        <button type="button" className="secondary" onClick={() => onDone(null)}>
           Cancel
         </button>
       </div>

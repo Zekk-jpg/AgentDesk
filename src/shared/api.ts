@@ -65,6 +65,8 @@ export interface AuditPage {
 }
 
 export interface NewProvider {
+  /** The workspace it is for; leave out for a general provider. */
+  workspaceId?: string | null;
   kind: ProviderKind;
   name: string;
   baseUrl?: string | null;
@@ -123,6 +125,7 @@ export interface AgentDeskApi {
     /** Shows the workspace folder in the system file manager. */
     reveal(id: string): Promise<void>;
   };
+  /** Conversations are the "departments" of the UI: a chat with its own agents. */
   conversations: {
     list(workspaceId: string): Promise<Conversation[]>;
     create(workspaceId: string, title: string): Promise<Conversation>;
@@ -143,6 +146,7 @@ export interface AgentDeskApi {
    * back: only the main process decrypts and uses them.
    */
   providers: {
+    /** Every provider: the general ones and each workspace's own. */
     list(): Promise<Provider[]>;
     create(input: NewProvider): Promise<Provider>;
     update(id: string, changes: { name?: string; baseUrl?: string | null; startCommand?: string | null }): Promise<Provider>;
@@ -161,14 +165,14 @@ export interface AgentDeskApi {
     serverLog(id: string): Promise<string>;
   };
   agents: {
-    list(): Promise<Agent[]>;
-    create(input: AgentInput): Promise<Agent>;
+    /** The agents of a workspace's departments; with null, those that are in no department. */
+    list(workspaceId: string | null): Promise<Agent[]>;
+    /** Adds an agent to a department, using a provider of its workspace or a general one. */
+    create(conversationId: string, input: AgentInput): Promise<Agent>;
     update(id: string, changes: Partial<AgentInput>): Promise<Agent>;
     remove(id: string): Promise<void>;
-    /** Agents in a conversation. */
+    /** A department's agents, in the order they were added. */
     members(conversationId: string): Promise<Agent[]>;
-    addMember(conversationId: string, agentId: string): Promise<void>;
-    removeMember(conversationId: string, agentId: string): Promise<void>;
   };
   runs: {
     /** Stops an agent's reply; what it wrote so far is kept. */
@@ -265,8 +269,6 @@ export const IpcChannel = {
   agentsUpdate: 'agents:update',
   agentsRemove: 'agents:remove',
   agentsMembers: 'agents:members',
-  agentsAddMember: 'agents:add-member',
-  agentsRemoveMember: 'agents:remove-member',
   runsCancel: 'runs:cancel',
   runsSteps: 'runs:steps',
   runsCancelConversation: 'runs:cancel-conversation',
