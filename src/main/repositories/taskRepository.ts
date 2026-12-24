@@ -16,6 +16,7 @@ interface TaskRow {
   agent_department: string | null;
   created_by: string;
   conversation_id: string | null;
+  due_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -45,6 +46,7 @@ const toTask = (row: TaskRow): Task => ({
         : null,
   createdBy: row.created_by,
   conversationId: row.conversation_id,
+  dueAt: row.due_at,
   createdAt: row.created_at,
   updatedAt: row.updated_at
 });
@@ -81,6 +83,7 @@ export class TaskRepository {
     assignee: AssigneeRef;
     createdBy: string;
     conversationId: string | null;
+    dueAt: string | null;
   }): Task {
     const id = newId();
     const now = nowIso();
@@ -90,8 +93,8 @@ export class TaskRepository {
       );
       this.db
         .prepare(
-          `INSERT INTO tasks (id, workspace_id, number, title, notes, status, assignee_kind, assignee_agent_id, created_by, conversation_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO tasks (id, workspace_id, number, title, notes, status, assignee_kind, assignee_agent_id, created_by, conversation_id, due_at, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           id,
@@ -104,6 +107,7 @@ export class TaskRepository {
           input.assignee?.kind === 'agent' ? input.assignee.agentId : null,
           input.createdBy,
           input.conversationId,
+          input.dueAt,
           now,
           now
         );
@@ -111,11 +115,12 @@ export class TaskRepository {
     return this.get(id)!;
   }
 
-  update(id: string, changes: { title?: string; notes?: string; status?: TaskStatus; assignee?: AssigneeRef }): Task {
+  update(id: string, changes: { title?: string; notes?: string; status?: TaskStatus; assignee?: AssigneeRef; dueAt?: string | null }): Task {
     const fields: [string, string | null][] = [];
     if (changes.title !== undefined) fields.push(['title', changes.title]);
     if (changes.notes !== undefined) fields.push(['notes', changes.notes]);
     if (changes.status !== undefined) fields.push(['status', changes.status]);
+    if (changes.dueAt !== undefined) fields.push(['due_at', changes.dueAt]);
     if (changes.assignee !== undefined) {
       fields.push(['assignee_kind', changes.assignee?.kind ?? null]);
       fields.push(['assignee_agent_id', changes.assignee?.kind === 'agent' ? changes.assignee.agentId : null]);

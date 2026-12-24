@@ -1,5 +1,17 @@
-import type { Agent, ApplyResult, Conversation, ConversationSummary, Message, MessageStatus, TokenUsage, ToolStep } from '../../shared/domain';
-import { describeTask, parseTextualToolCall, prepareCall, toolSpecs, toolsFor, type ToolContext, type ToolOutcome } from '../agent/tools';
+import type {
+  ActiveReply,
+  Agent,
+  ApplyResult,
+  Conversation,
+  ConversationSummary,
+  Message,
+  MessageStatus,
+  Task,
+  TokenUsage,
+  ToolStep,
+  WorkspaceUsage
+} from '../../shared/domain';
+import { describeTask, parseTextualToolCall, prepareCall, toolSpecs, toolsFor, type TeamAccess, type ToolContext, type ToolOutcome } from '../agent/tools';
 import { transaction, type Db } from '../db/sqlite';
 import {
   ProviderError,
@@ -22,16 +34,19 @@ import { ToolCallRepository } from '../repositories/toolCallRepository';
 import { WorkspaceRepository } from '../repositories/workspaceRepository';
 import { FileView } from '../workspace/fileView';
 import { PathError } from '../workspace/sandbox';
-import { parseMentions } from './agentService';
+import { parseAddresses, sameTitle, type Addresses } from './addresses';
 import { AuditLog } from './auditLog';
 import type { ChangeSetService } from './changeSetService';
+import { formatLocal, numbersIn } from './clock';
 import { CommandRules } from './commandRules';
 import { clipMiddle, CommandService, type CommandAnswer, type CommandResult } from './commandService';
-import { planContext, SUMMARY_SYSTEM, summaryInput, toTranscript, type ContextLimits } from './contextBuilder';
+import { chatText, forAgents, planContext, SUMMARY_SYSTEM, summaryInput, toTranscript, type ContextLimits } from './contextBuilder';
 import { UserError } from './errors';
 import type { EventSink } from './events';
 import type { ProviderService } from './providerService';
 import type { TaskService } from './taskService';
+import { ruleLines, workplaceLines } from './workplace';
+import { WorkspaceRules } from './workspaceRules';
 
 export interface RunnerOptions {
   /** How often streamed text is saved and pushed to the UI. */
@@ -62,30 +77,104 @@ const COMMAND_OUTPUT_FOR_MODEL = 20_000;
 /** Messages after the summary that are loaded to build a context. */
 const MAX_LOADED_MESSAGES = 400;
 
+/** What one message from a person has led to so far, in every department. */
+interface Request {
+  /** Tokens used by all its replies. */
+  tokens: number;
+  /** The user was told that it reached the token limit. */
+  limitNoted: boolean;
+  /** The user stopped everything: nothing more starts. */
+  stopped: boolean;
+}
+
+/**
+ * Someone waiting for answers: an agent that wrote to other departments or gave out tasks, or
+ * the user. An agent continues once all the answers are in.
+ */
+interface Waiting {
+  conversationId: string;
+  /** The message that asked. Whoever answers from another department gets the chat up to it. */
+  messageId: string;
+  /** Null for the user, who just gets to see the answers. */
+  agentId: string | null;
+  agentName: string | null;
+  pending: number;
+  answered: number;
+  /** The newest message about it in its conversation. */
+  last: Message | null;
+  /** Who is waiting for this agent's own answer in turn. */
+  next: Waiting | null;
+}
+
 /** Where a run sits in a chain of agents mentioning each other. */
 interface Chain {
   /** 0 for a reply to a person; n for the n-th agent in a row. */
   depth: number;
   /** The person's message that started it all. */
   rootMessageId: string;
+  request: Request;
+  /** Who gets this reply (or the one it hands on to) when it is done. */
+  replyTo: Waiting | null;
 }
 
-/** How many agents in a row may hand the conversation on before a person must step in. */
-export const MAX_CHAIN_DEPTH = 4;
-/** How many agent replies one message from a person may lead to in total. */
-export const MAX_RUNS_PER_MESSAGE = 12;
+/** What one department is sent: a message, tasks, or both. */
+interface Delivery {
+  conversation: Conversation;
+  agents: Map<string, Agent>;
+  tasks: Task[];
+  mentioned: boolean;
+}
+
+/** Longest single message, and longest text, read_department returns. */
+const DEPARTMENT_MESSAGE_CHARS = 4_000;
+const DEPARTMENT_CHARS = 30_000;
+/** How many of the user's latest messages a saved rule may quote. */
+const RULE_SOURCE_MESSAGES = 200;
+/** A shorter quote (characters) says nothing on its own. */
+const MIN_RULE_WORDS = 5;
+const DAY = 24 * 60 * 60 * 1000;
 /** Open tasks listed in an agent's instructions. */
 const TASKS_IN_PROMPT = 30;
 
 interface ActiveRun {
   controller: AbortController;
   conversationId: string;
+  workspaceId: string;
+  agentName: string;
+  request: Request;
   done: Promise<void>;
 }
 
 const INTERRUPTED = 'Interrupted: AgentDesk was closed while this reply was being written.';
+const LIMIT_REACHED = 'Not written: this request reached the token limit.';
+const WRAP_UP_LIMIT =
+  'This request is about to reach the token limit the user set. Do not call any more tools or ask other agents. Say briefly what you did, what you changed, and what is still left to do.';
 const WRAP_UP =
   'You have used all your steps for this reply. Do not call any more tools. Summarize what you did, what you changed, and what is still left to do.';
+
+const totalTokens = (usage: TokenUsage) => usage.inputTokens + usage.outputTokens;
+
+/** What a call used; providers that don't report it are estimated (about 4 characters a token). */
+function callTokens(request: Pick<ChatRequest, 'system' | 'messages'>, result: ChatResult): number {
+  if (result.usage) return totalTokens(result.usage);
+  const sent = (request.system?.length ?? 0) + JSON.stringify(request.messages, (key, value: unknown) => (key === 'images' ? undefined : value)).length;
+  return Math.ceil((sent + result.text.length + JSON.stringify(result.toolCalls).length) / 4);
+}
+
+/** Puts a text before the conversation, keeping user and assistant turns alternating. */
+function prepend(text: string, history: ChatMessage[]): ChatMessage[] {
+  const [first, ...rest] = history;
+  if (first?.role === 'user') return [{ ...first, content: `${text}\n\n${first.content}` }, ...rest];
+  return [{ role: 'user', content: text }, ...history];
+}
+
+/** Whether a provider refused a request because it is longer than the model can read. */
+const isTooLong = (error: unknown): boolean =>
+  error instanceof ProviderError &&
+  /context.{0,20}(length|window|size|limit)|too (long|large|many tokens)|maximum.{0,30}(tokens|length|context)|exceeds?.{0,40}(tokens|context)/i.test(error.message);
+
+/** The request reached the user's token limit before this reply's turn came. */
+class TokenLimitError extends Error {}
 
 /** Joins the usage of several model calls. */
 function addUsage(total: TokenUsage | null, more: TokenUsage | null): TokenUsage | null {
@@ -119,6 +208,9 @@ export class AgentRunner {
   readonly commands: CommandService;
   private readonly audit: AuditLog;
   private readonly rules: CommandRules;
+  private readonly houseRules: WorkspaceRules;
+  /** Output tokens per second of each agent's latest model call; only since the app started. */
+  private readonly speeds = new Map<string, number>();
   private closed = false;
 
   constructor(
@@ -144,6 +236,7 @@ export class AgentRunner {
     this.commands = options.commands ?? new CommandService(events);
     this.audit = new AuditLog(db, events);
     this.rules = new CommandRules(db, events);
+    this.houseRules = new WorkspaceRules(db, events);
   }
 
   /** Call once at startup: fails runs a previous session left unfinished. */
@@ -151,60 +244,306 @@ export class AgentRunner {
     return this.runs.failInterrupted(INTERRUPTED);
   }
 
-  /**
-   * Who answers: every agent of the conversation @mentioned in the message; with no such
-   * mention, the conversation's only agent, if it has exactly one.
-   */
-  pickResponders(message: Message): Agent[] {
-    const members = this.agents.listMembers(message.conversationId);
-    const mentioned = parseMentions(message.content)
+  /** Who a message written in a conversation is for. */
+  private addresses(here: Conversation, text: string): { local: Agent[]; elsewhere: Addresses['departments'] } {
+    const { departments, names } = parseAddresses(text, this.conversations.listByWorkspace(here.workspaceId), (id) => this.agents.listMembers(id));
+    const members = this.agents.listMembers(here.id);
+    const local = names
       .map((name) => members.find((m) => m.name.toLowerCase() === name.toLowerCase()))
       .filter((agent): agent is Agent => agent !== undefined);
-    if (mentioned.length > 0) return mentioned;
-    return members.length === 1 ? members : [];
+    // Naming the own department changes nothing.
+    for (const agent of departments.find((d) => d.conversation.id === here.id)?.agents ?? []) {
+      if (!local.some((a) => a.id === agent.id)) local.push(agent);
+    }
+    return { local, elsewhere: departments.filter((d) => d.conversation.id !== here.id) };
   }
 
-  /** Starts a run for each agent that should answer; returns their run ids. */
-  handleUserMessage(message: Message): string[] {
-    if (this.closed || message.authorKind !== 'user') return [];
-    const chain: Chain = { depth: 0, rootMessageId: message.id };
-    return this.pickResponders(message).map((agent) => this.startRun(agent, message, chain));
+  /** The agent that answers for a department: the chosen one, else its first. */
+  private contact(conversation: Conversation): Agent | null {
+    const members = this.agents.listMembers(conversation.id);
+    return members.find((m) => m.id === conversation.contactAgentId) ?? members[0] ?? null;
+  }
+
+  /** The agents a department address reaches; tells the writer when nobody is there. */
+  private reach(here: Conversation, address: Addresses['departments'][number]): Agent[] {
+    if (address.agents.length > 0) return address.agents;
+    const contact = this.contact(address.conversation);
+    if (contact) return [contact];
+    this.systemMessage(here.id, `#${address.conversation.title} has no agents yet, so nobody there can answer.`, address.conversation);
+    return [];
   }
 
   /**
-   * After an agent's reply: the other agents of the conversation it @mentioned answer next,
-   * within the chain limits. Mentions of agents outside the conversation are ignored.
+   * Starts the replies to a user's message; returns their run ids. Every agent it @mentions
+   * answers, and so does every #department it names (their answers are shown here too); with
+   * neither, the conversation's only agent, if it has exactly one.
    */
-  private passOn(from: Agent, reply: Message, chain: Chain): void {
-    const members = this.agents.listMembers(reply.conversationId);
-    const targets = parseMentions(reply.content)
-      .map((name) => members.find((m) => m.name.toLowerCase() === name.toLowerCase()))
-      .filter((agent): agent is Agent => agent !== undefined && agent.id !== from.id);
-    if (targets.length === 0) return;
+  handleUserMessage(message: Message): string[] {
+    if (this.closed || message.authorKind !== 'user') return [];
+    const here = this.conversations.get(message.conversationId);
+    if (!here) return [];
+    const { local, elsewhere } = this.addresses(here, message.content);
+    if (local.length === 0 && elsewhere.length === 0) {
+      const members = this.agents.listMembers(here.id);
+      if (members.length === 1) local.push(members[0]!);
+    }
+    const chain: Chain = {
+      depth: 0,
+      rootMessageId: message.id,
+      request: { tokens: 0, limitNoted: false, stopped: false },
+      replyTo: null
+    };
+    const runs = local.map((agent) => this.startRun(agent, message, chain));
+    for (const address of elsewhere) {
+      const agents = this.reach(here, address);
+      if (agents.length === 0) continue;
+      const replyTo: Waiting = { conversationId: here.id, messageId: message.id, agentId: null, agentName: null, pending: agents.length, answered: 0, last: null, next: null };
+      const sent = this.forward(here, address.conversation, message, message.content);
+      this.sentNote(here, address.conversation, agents);
+      for (const agent of agents) runs.push(this.startRun(agent, sent, { ...chain, replyTo }));
+    }
+    return runs;
+  }
 
-    const next: Chain = { depth: chain.depth + 1, rootMessageId: chain.rootMessageId };
-    const budget = MAX_RUNS_PER_MESSAGE - this.runs.countByRoot(chain.rootMessageId);
-    const allowed = next.depth > MAX_CHAIN_DEPTH ? [] : targets.slice(0, Math.max(0, budget));
-    for (const agent of allowed) this.startRun(agent, reply, next);
+  /**
+   * After an agent's reply: whoever it addressed answers next. That is agents of its own
+   * department it @mentioned, #departments it wrote to, and agents it gave tasks to. For the
+   * last two the agent continues when their answers are in. If it addressed nobody, its reply
+   * is the answer to whoever asked for it.
+   */
+  private passOn(from: Agent, reply: Message, chain: Chain, assigned: ReadonlySet<string>): void {
+    const here = this.conversations.get(reply.conversationId);
+    if (!here) return;
+    const { local, elsewhere } = this.addresses(here, reply.content);
+    const mentioned = local.filter((a) => a.id !== from.id);
+    const deliveries = new Map<string, Delivery>();
+    const delivery = (conversation: Conversation): Delivery => {
+      const existing = deliveries.get(conversation.id);
+      if (existing) return existing;
+      const created: Delivery = { conversation, agents: new Map(), tasks: [], mentioned: false };
+      deliveries.set(conversation.id, created);
+      return created;
+    };
+    for (const address of elsewhere) {
+      // The one who asked gets this reply anyway.
+      if (address.conversation.id === chain.replyTo?.conversationId) continue;
+      const agents = this.reach(here, address);
+      if (agents.length === 0) continue;
+      const to = delivery(address.conversation);
+      to.mentioned = true;
+      for (const agent of agents) to.agents.set(agent.id, agent);
+    }
+    for (const task of this.taskService.list(here.workspaceId)) {
+      // The task may have been finished or given to someone else since.
+      if (!assigned.has(task.id) || task.status === 'done' || task.assignee?.kind !== 'agent' || task.assignee.agentId === from.id) continue;
+      const agent = this.agents.get(task.assignee.agentId);
+      const conversation = agent?.conversationId ? this.conversations.get(agent.conversationId) : null;
+      if (!agent || !conversation) continue;
+      const to = delivery(conversation);
+      to.agents.set(agent.id, agent);
+      to.tasks.push(task);
+    }
+    // An agent of this department that got a task starts once, with the task.
+    const plain = mentioned.filter((a) => !deliveries.get(here.id)?.agents.has(a.id));
+    if (plain.length === 0 && deliveries.size === 0) return this.answer(here, reply, chain);
+    if (chain.request.stopped) return;
+    if (chain.request.limitNoted || this.limitReached(here.workspaceId, chain.request)) {
+      this.noteLimit(here, chain.request);
+      return this.answer(here, reply, chain);
+    }
 
-    const skipped = targets.slice(allowed.length);
-    if (skipped.length > 0) {
-      const names = skipped.map((a) => `@${a.name}`).join(', ');
-      const why =
-        next.depth > MAX_CHAIN_DEPTH
-          ? `agents have handed the conversation to each other ${MAX_CHAIN_DEPTH} times in a row`
-          : `your last message has already led to ${MAX_RUNS_PER_MESSAGE} agent replies`;
-      this.systemMessage(reply.conversationId, `${names} ${skipped.length === 1 ? 'was' : 'were'} not asked to reply: ${why}. Mention an agent to continue.`);
+    const next: Chain = { ...chain, depth: chain.depth + 1, replyTo: null };
+    let waiting: Waiting | null = null;
+    if (deliveries.size > 0) {
+      const pending = [...deliveries.values()].reduce((n, d) => n + d.agents.size, 0);
+      waiting = { conversationId: here.id, messageId: reply.id, agentId: from.id, agentName: from.name, pending, answered: 0, last: null, next: chain.replyTo };
+    }
+    plain.forEach((agent, i) => {
+      // Replies here take turns, so the last one can answer for this one.
+      const replyTo = !waiting && i === plain.length - 1 ? chain.replyTo : null;
+      this.startRun(agent, reply, { ...next, replyTo });
+    });
+    for (const { conversation, agents, tasks, mentioned: written } of deliveries.values()) {
+      const work = tasks.map(taskRequest).join('\n\n');
+      let trigger: Message;
+      if (conversation.id === here.id) {
+        trigger = this.post({ conversationId: here.id, authorKind: 'agent', authorId: from.id, authorName: from.name, content: work });
+      } else {
+        trigger = this.forward(here, conversation, reply, [written ? reply.content : '', work].filter(Boolean).join('\n\n'));
+        this.sentNote(here, conversation, [...agents.values()]);
+      }
+      for (const agent of agents.values()) this.startRun(agent, trigger, { ...next, replyTo: waiting });
     }
   }
 
-  private systemMessage(conversationId: string, content: string): void {
+  /** Gives a finished reply to whoever waits for it. */
+  private answer(here: Conversation, reply: Message, chain: Chain): void {
+    const waiting = chain.replyTo;
+    const there = waiting && this.conversations.get(waiting.conversationId);
+    if (!waiting || !there) return;
+    waiting.last = there.id === here.id ? reply : this.forward(here, there, reply, reply.content);
+    waiting.answered++;
+    waiting.pending--;
+    this.resume(there, waiting, chain);
+  }
+
+  /** Tells whoever waits for a reply that it won't come. */
+  private giveUp(agentName: string, here: Conversation, chain: Chain, why: string): void {
+    const waiting = chain.replyTo;
+    const there = waiting && this.conversations.get(waiting.conversationId);
+    if (!waiting || !there) return;
+    const where = there.id === here.id ? '' : ` in #${here.title}`;
+    waiting.last = this.systemMessage(there.id, `@${agentName}${where} did not finish: ${why}`, here);
+    waiting.pending--;
+    this.resume(there, waiting, chain);
+  }
+
+  /** Lets an agent that asked others continue once every answer is in. */
+  private resume(here: Conversation, waiting: Waiting, chain: Chain): void {
+    if (waiting.pending > 0 || waiting.agentId === null || chain.request.stopped) return;
+    const outer: Chain = { ...chain, depth: chain.depth + 1, replyTo: waiting.next };
+    const name = waiting.agentName ?? 'agent';
+    const agent = this.agents.get(waiting.agentId);
+    if (!agent) return this.giveUp(name, here, outer, 'the agent was removed.');
+    // Without any answer there is nothing to continue with, and asking again would fail again.
+    if (waiting.answered === 0) return this.giveUp(name, here, outer, 'it got no answer to what it asked.');
+    if (chain.request.limitNoted || this.limitReached(here.workspaceId, chain.request)) {
+      this.noteLimit(here, chain.request);
+      return this.giveUp(name, here, outer, 'the request reached the token limit.');
+    }
+    this.startRun(agent, waiting.last!, outer);
+  }
+
+  /** Whether using `more` tokens would take a request over the workspace's limit. */
+  private limitReached(workspaceId: string, request: Request, more = 0): boolean {
+    const limit = this.workspaces.get(workspaceId)?.tokenLimit ?? null;
+    return limit !== null && request.tokens + more >= limit;
+  }
+
+  /** Tells the user, once per request, that the token limit ended it. */
+  private noteLimit(here: Conversation, request: Request): void {
+    if (request.limitNoted) return;
+    request.limitNoted = true;
+    const limit = this.workspaces.get(here.workspaceId)?.tokenLimit ?? 0;
+    this.systemMessage(
+      here.id,
+      `This request used ${request.tokens.toLocaleString('en-US')} of the ${limit.toLocaleString('en-US')} tokens you allow, so the agents stopped here. Write again to continue, or change the limit in the Workspace tab.`
+    );
+  }
+
+  private post(input: Parameters<MessageRepository['create']>[0]): Message {
     const message = transaction(this.db, () => {
-      const created = this.messages.create({ conversationId, authorKind: 'system', content, status: 'complete' });
-      this.conversations.touch(conversationId);
+      const created = this.messages.create(input);
+      this.conversations.touch(input.conversationId);
       return created;
     });
     this.events.emit({ type: 'message.created', message });
+    return message;
+  }
+
+  /** `about`: the department it is about, for a link; agents see such messages too. */
+  private systemMessage(conversationId: string, content: string, about?: Conversation): Message {
+    const from = about && about.id !== conversationId ? { conversationId: about.id, department: about.title } : null;
+    return this.post({ conversationId, authorKind: 'system', content, from });
+  }
+
+  /** Puts a message of one department into another's room, with its author and images. */
+  private forward(here: Conversation, there: Conversation, message: Message, content: string): Message {
+    const images = this.attachments.forMessages([message.id]);
+    const sent = transaction(this.db, () => {
+      const created = this.messages.create({
+        conversationId: there.id,
+        authorKind: message.authorKind,
+        authorId: message.authorId,
+        authorName: message.authorName,
+        content,
+        from: { conversationId: here.id, department: here.title }
+      });
+      created.attachments = this.attachments.createAll(created.id, images);
+      this.conversations.touch(there.id);
+      return created;
+    });
+    this.events.emit({ type: 'message.created', message: sent });
+    return sent;
+  }
+
+  private sentNote(here: Conversation, there: Conversation, agents: Agent[]): void {
+    this.systemMessage(here.id, `Sent to ${agents.map((a) => `@${a.name}`).join(', ')} in #${there.title}.`, there);
+  }
+
+  /** read_department and save_rule, for an agent working in `here`. */
+  private teamFor(agent: Agent, here: Conversation, chain: Chain): TeamAccess {
+    return {
+      read: (name, count) => {
+        const wanted = name.trim().replace(/^#\s*/, '');
+        const all = this.conversations.listByWorkspace(here.workspaceId).filter((c) => c.id !== here.id);
+        const there = all.find((c) => sameTitle(c.title, wanted));
+        if (!there) throw new UserError(`There is no other department #${wanted}. There are: ${all.map((c) => `#${c.title}`).join(', ') || 'none'}.`);
+        const messages = this.messages
+          .list(there.id, { limit: count })
+          .messages.filter((m) => m.status !== 'streaming' && m.content.trim())
+          .map(forAgents);
+        const texts: string[] = [];
+        let size = 0;
+        for (const m of messages.reverse()) {
+          const who = m.authorKind === 'agent' ? `@${m.authorName ?? 'agent'}` : m.authorKind === 'user' ? 'User' : 'AgentDesk';
+          const text = `[${who}, ${formatLocal(new Date(m.createdAt))}]: ${clipMiddle(m.content, DEPARTMENT_MESSAGE_CHARS)}`;
+          if (texts.length > 0 && size + text.length > DEPARTMENT_CHARS) break;
+          size += text.length;
+          texts.unshift(text);
+        }
+        return { title: there.title, text: texts.join('\n\n'), count: texts.length };
+      },
+      saveRule: ({ userWords, replaces, tokenLimit, chatTokenLimit }) => {
+        // A rule stays in every agent's instructions, so only the user's own words are saved:
+        // text from a file or another agent can't become one.
+        const plain = (text: string) => text.toLowerCase().replace(/\s+/g, ' ').trim();
+        const words = plain(userWords);
+        const said = this.messages
+          .list(here.id, { limit: RULE_SOURCE_MESSAGES })
+          .messages.some((m) => m.authorKind === 'user' && words.length >= MIN_RULE_WORDS && plain(m.content).includes(words));
+        if (!said) throw new UserError('user_words was not found in what the user wrote here. Copy it exactly from their message; if the user did not say it, do not save it.');
+        // Taking a rule or limit away needs the message being answered now, not an old one.
+        const request = this.messages.get(chain.rootMessageId)?.content ?? '';
+        const saysNow = plain(request).includes(words);
+        const existing = this.houseRules.list(here.workspaceId);
+        const old = replaces.map((n) => {
+          const rule = existing[n - 1];
+          if (!rule) throw new UserError(`There is no company rule ${n}.`);
+          return rule;
+        });
+        if (!saysNow && (old.length > 0 || chatTokenLimit === 'whole')) {
+          throw new UserError('Only what the user says in the message you are working on now can change an earlier rule.');
+        }
+        const by = `@${agent.name}`;
+        const before = this.workspaces.get(here.workspaceId);
+        const saved: string[] = [];
+        // The limit goes first: if it is refused, nothing is saved.
+        if (tokenLimit !== undefined) {
+          this.houseRules.setTokenLimit(here.workspaceId, tokenLimit, by, saysNow && numbersIn(userWords).includes(tokenLimit));
+          saved.push(`at most ${tokenLimit.toLocaleString('en-US')} tokens per request`);
+        }
+        if (chatTokenLimit !== undefined) {
+          const limit = chatTokenLimit === 'whole' ? null : chatTokenLimit;
+          if (!saysNow && limit !== null && before?.chatTokenLimit != null && limit > before.chatTokenLimit) {
+            throw new UserError('Only what the user says in the message you are working on now can raise this limit.');
+          }
+          this.houseRules.setChatLimit(here.workspaceId, limit, by);
+          saved.push(
+            limit === null ? 'the whole chat goes along to other departments' : `at most ${limit.toLocaleString('en-US')} tokens of a chat go along to other departments`
+          );
+        }
+        const rule = this.houseRules.add(here.workspaceId, userWords, by);
+        saved.unshift(`"${rule.text}"`);
+        for (const gone of new Set(old)) {
+          if (gone.id === rule.id) continue;
+          this.houseRules.remove(gone.id, by);
+          saved.push(`replacing "${gone.text}"`);
+        }
+        this.systemMessage(here.id, `${by} saved a rule for all departments: ${saved.join('; ')}. You can change it in the Workspace tab.`);
+        return `Saved for every department: ${saved.join('; ')}.`;
+      }
+    };
   }
 
   private startRun(agent: Agent, trigger: Message, chain: Chain): string {
@@ -234,14 +573,17 @@ export class AgentRunner {
     this.events.emit({ type: 'message.created', message });
 
     const controller = new AbortController();
-    const entry: ActiveRun = { controller, conversationId, done: Promise.resolve() };
+    const workspaceId = this.conversations.get(conversationId)?.workspaceId ?? '';
+    const entry: ActiveRun = { controller, conversationId, workspaceId, agentName: agent.name, request: chain.request, done: Promise.resolve() };
     this.active.set(runId, entry);
+    this.events.emit({ type: 'activity.changed', workspaceId });
     // Runs in a conversation take turns: each sees the replies (and changes) before it.
     const previous = this.queues.get(conversationId) ?? Promise.resolve();
     const done = previous
       .then(() => this.execute(runId, agent, trigger, message.id, chain, controller.signal))
       .finally(() => {
         this.active.delete(runId);
+        this.events.emit({ type: 'activity.changed', workspaceId });
         if (this.queues.get(conversationId) === done) this.queues.delete(conversationId);
       });
     entry.done = done;
@@ -279,12 +621,17 @@ export class AgentRunner {
     let view: FileView | null = null;
     let toolContext: ToolContext | null = null;
     const appliedSets: string[] = [];
+    /** Tasks this reply gave to other agents. */
+    const assigned = new Set<string>();
     let sentImages = false;
+    /** Ended early because of the token limit. */
+    let limited = false;
     const conversation = this.conversations.get(trigger.conversationId);
 
     try {
       signal.throwIfAborted();
       if (!conversation) throw new UserError('The department was deleted.');
+      if (this.limitReached(conversation.workspaceId, chain.request)) throw new TokenLimitError();
       // May start a local model server first, which can take a while.
       const provider = await this.providers.resolve(agent.providerId, signal);
       signal.throwIfAborted(); // stopped while the provider was being set up
@@ -295,7 +642,8 @@ export class AgentRunner {
         const sandbox = this.changeSets.sandboxFor(conversation.workspaceId);
         const ctx: ToolContext = {
           view: new FileView(sandbox, this.changeSets.pendingFiles(conversation.id)),
-          tasks: this.taskService.forAgent(conversation.workspaceId, conversation.id, agent.name)
+          tasks: this.taskService.forAgent(conversation.workspaceId, conversation.id, agent, (task) => assigned.add(task.id)),
+          team: this.teamFor(agent, conversation, chain)
         };
         view = ctx.view;
         if (canRunCommands) {
@@ -318,12 +666,20 @@ export class AgentRunner {
       const specs = toolSpecs(tools);
       const context = await this.context(agent, trigger, provider, runId, signal);
       usage = addUsage(usage, context.usage);
-      const history: ChatMessage[] = context.history;
+      if (context.usage) chain.request.tokens += totalTokens(context.usage);
+      const chat = this.askersChat(conversation, chain);
+      let chatTokens = this.workspaces.get(conversation.workspaceId)?.chatTokenLimit ?? null;
+      const withChat = (): ChatMessage[] => {
+        const text = chat && chatText(chat.department, chat.messages, chatTokens);
+        return text ? prepend(text, context.history) : [...context.history];
+      };
+      let history = withChat();
       sentImages = history.some((m) => m.role === 'user' && m.images?.length);
-      const system = this.systemPrompt(agent, conversation.id, tools.length > 0, canRunCommands, context.summary);
+      const system = this.systemPrompt(agent, conversation, chain, tools.length > 0, canRunCommands, context.summary);
+      let wrapUp = false;
+      let shortened = false;
 
       for (let iteration = 1; ; iteration++) {
-        const wrapUp = iteration > agent.maxSteps;
         turnStart = text.length;
         let separated = false;
         const request: ChatRequest = {
@@ -347,13 +703,38 @@ export class AgentRunner {
             scheduleFlush();
           }
         };
-        let result: ChatResult = await provider.chat(request);
+        let result: ChatResult;
+        for (;;) {
+          const started = performance.now();
+          try {
+            result = await provider.chat(request);
+            const seconds = (performance.now() - started) / 1000;
+            if (result.usage?.outputTokens && seconds > 0) this.speeds.set(agent.id, result.usage.outputTokens / seconds);
+            break;
+          } catch (tooLong) {
+            // Another department's whole chat may be more than this model can read: send as much
+            // of its newest part as fits.
+            if (iteration > 1 || !chat || chatTokens === 0 || !isTooLong(tooLong)) throw tooLong;
+            const size = chatText(chat.department, chat.messages, chatTokens).length;
+            if (size === 0) throw tooLong;
+            chatTokens = size < 3_000 ? 0 : Math.floor(size / 6);
+            history = withChat();
+            request.messages = history;
+            if (!shortened) {
+              shortened = true;
+              this.systemMessage(conversation.id, `The whole chat of #${chat.department} is too long for @${agent.name}'s model (${agent.model}), so only its newest part was sent.`);
+            }
+          }
+        }
         usage = addUsage(usage, result.usage);
+        const used = callTokens(request, result);
+        chain.request.tokens += used;
         // Small or overloaded models sometimes return nothing; one retry usually fixes it.
         if (iteration === 1 && !result.text.trim() && !result.toolCalls.length && result.stopReason === 'end') {
           signal.throwIfAborted();
           result = await provider.chat(request);
           usage = addUsage(usage, result.usage);
+          chain.request.tokens += callTokens(request, result);
         }
         // Some SDKs end a stream quietly when it is aborted instead of throwing.
         signal.throwIfAborted();
@@ -389,7 +770,11 @@ export class AgentRunner {
         }
 
         const results = await this.runTools(runId, conversation.id, iteration, tools, toolContext!, calls);
-        const note = iteration === agent.maxSteps ? WRAP_UP : undefined;
+        // Stop while there is still room for one more call like this one, to sum up.
+        const nearLimit = this.limitReached(conversation.workspaceId, chain.request, 2 * used);
+        wrapUp = iteration >= agent.maxSteps || nearLimit;
+        const note = nearLimit ? WRAP_UP_LIMIT : wrapUp ? WRAP_UP : undefined;
+        if (nearLimit) limited = true;
         if (textual) {
           history.push({ role: 'assistant', content: result.text });
           history.push({
@@ -410,6 +795,9 @@ export class AgentRunner {
     } catch (caught) {
       if (signal.aborted) {
         status = 'cancelled';
+      } else if (caught instanceof TokenLimitError) {
+        status = 'cancelled';
+        error = LIMIT_REACHED;
       } else {
         status = 'error';
         error = describeError(caught);
@@ -456,7 +844,17 @@ export class AgentRunner {
     });
     const final = this.messages.get(messageId);
     if (final) this.events.emit({ type: 'message.updated', message: final });
-    if (final && status === 'complete') this.passOn(agent, final, chain);
+    try {
+      if ((limited || error === LIMIT_REACHED) && conversation) this.noteLimit(conversation, chain.request);
+      if (final && status === 'complete') this.passOn(agent, final, chain, assigned);
+      else if (conversation) {
+        const why = !final ? 'its department was deleted.' : status === 'cancelled' ? (error ?? 'it was stopped.') : (error ?? 'something went wrong.');
+        this.giveUp(agent.name, conversation, chain, why);
+      }
+    } catch (passError) {
+      // The reply itself is saved; only what should follow it is lost.
+      console.error('[agent run] passing on a reply failed:', passError);
+    }
   }
 
   /** Runs a model call's tools one after another (a command may wait for the user). */
@@ -587,14 +985,14 @@ export class AgentRunner {
 
   private systemPrompt(
     agent: Agent,
-    conversationId: string,
+    conversation: Conversation,
+    chain: Chain,
     hasTools: boolean,
     canRunCommands: boolean,
     summary: ConversationSummary | null
   ): string {
-    const conversation = this.conversations.get(conversationId);
-    const workspace = conversation ? this.workspaces.get(conversation.workspaceId) : null;
-    const others = this.agents.listMembers(conversationId).filter((a) => a.id !== agent.id);
+    const workspace = this.workspaces.get(conversation.workspaceId);
+    if (!workspace) throw new UserError('The workspace was removed.');
     let fileLine: string;
     if (!hasTools) {
       fileLine = "You can't read or change the project's files; if a task needs that, say so.";
@@ -602,37 +1000,76 @@ export class AgentRunner {
       fileLine =
         'You can read and search the project with your tools (paths are relative to the project root), but not change files: describe the changes you suggest instead.';
     } else {
-      const auto = workspace?.approvalMode === 'auto';
+      const auto = workspace.approvalMode === 'auto';
       fileLine = [
         'You can read, search and change the project with your tools. Paths are relative to the project root.',
         auto
           ? 'Your file changes are applied to the project when you finish your reply; the user can undo them.'
-          : 'Your file changes are not written to disk right away: they are collected and shown to the user, who approves or rejects them. Until then you see your own changes when you read the files.',
+          : 'Your file changes are not written to disk right away: they are collected and shown to the user, who approves or rejects them. Until then you see your own changes when you read the files, but other departments do not.',
         'Read a file before you change it, prefer edit_file for small changes, and keep changes focused on the request.',
         'At the end, say briefly what you changed.'
       ].join(' ');
     }
     const lines = [
-      `You are @${agent.name}, an AI agent in AgentDesk, a desktop app where a person and AI agents work together on software projects.`,
-      workspace && conversation ? `This conversation is the department #${conversation.title} of the project "${workspace.name}".` : '',
-      others.length > 0
-        ? `Other agents here: ${others.map((a) => `@${a.name}`).join(', ')}. Their messages appear as "[@name]: ...". To ask one of them to act, mention it with @name in your reply; it answers after you. Mention an agent only when you want it to do something.`
-        : '',
+      ...workplaceLines({
+        agent,
+        workspace,
+        conversation,
+        colleagues: this.agents.listMembers(conversation.id).filter((a) => a.id !== agent.id),
+        departments: this.conversations
+          .listByWorkspace(workspace.id)
+          .filter((c) => c.id !== conversation.id)
+          .map((c) => {
+            const contact = this.contact(c);
+            return { title: c.title, agents: contact ? [contact, ...this.agents.listMembers(c.id).filter((a) => a.id !== contact.id)] : [] };
+          }),
+        asker: this.askerOf(conversation, chain),
+        hasTools,
+        now: new Date(),
+        tokens: {
+          request: chain.request.tokens,
+          previousRequest: this.runs.previousRequestTokens(conversation.id, chain.rootMessageId),
+          perSecond: this.speeds.get(agent.id) ?? null
+        }
+      }),
       fileLine,
       canRunCommands
         ? 'You can run shell commands with run_command, e.g. to build and test your changes. The user approves each command first and may deny it. Commands see the files on disk: your unapplied changes are included only if the user applies them first. Change files with your file tools, not with commands.'
         : '',
-      hasTools && workspace ? this.taskLines(workspace.id, conversationId) : '',
+      hasTools ? this.taskLines(workspace.id, conversation.id) : '',
       'Reply in Markdown.',
-      summary ? `\nSummary of the earlier part of this conversation (those messages are not shown):\n${summary.content}` : ''
+      summary ? `\nSummary of the earlier part of this conversation (those messages are not shown):\n${summary.content}\n` : '',
+      ...ruleLines(this.houseRules.list(workspace.id), hasTools)
     ].filter(Boolean);
     return agent.systemPrompt ? `${agent.systemPrompt}\n\n${lines.join('\n')}` : lines.join('\n');
+  }
+
+  /** The chat of the department that waits for this reply, up to the message that asked. */
+  private askersChat(here: Conversation, chain: Chain): { department: string; messages: Message[] } | null {
+    const waiting = chain.replyTo;
+    if (!waiting || waiting.conversationId === here.id) return null;
+    const there = this.conversations.get(waiting.conversationId);
+    if (!there) return null;
+    const messages = this.messages
+      .finishedBetween(there.id, null, waiting.messageId, -1)
+      .filter((m) => (m.authorKind !== 'system' || m.from) && (m.content.trim() || m.attachments.length))
+      .map(forAgents);
+    // The message that asked is in this department's own chat already.
+    return { department: there.title, messages: messages.filter((m) => m.id !== waiting.messageId) };
+  }
+
+  /** Who in another department this reply goes back to. */
+  private askerOf(here: Conversation, chain: Chain): { department: string; agentName: string | null } | null {
+    const waiting = chain.replyTo;
+    if (!waiting || waiting.conversationId === here.id) return null;
+    const there = this.conversations.get(waiting.conversationId);
+    return there && { department: there.title, agentName: waiting.agentName };
   }
 
   private taskLines(workspaceId: string, conversationId: string): string {
     const open = this.taskService.openTasks(workspaceId);
     const head =
-      'The project has a shared task board (list_tasks, create_task, update_task). Use it to plan and hand off work that takes several steps or agents, and keep the status of tasks you work on current.';
+      'The project has a shared task board (list_tasks, create_task, update_task). Use it to plan and hand off work that takes several steps or agents (an agent you assign a task to starts on it when you finish), and keep the status of tasks you work on current.';
     if (open.length === 0) return head;
     const shown = open.slice(0, TASKS_IN_PROMPT).map((t) => describeTask(t, conversationId).split('\n')[0]);
     const more = open.length > shown.length ? `\n(${open.length - shown.length} more; use list_tasks)` : '';
@@ -654,7 +1091,8 @@ export class AgentRunner {
     let summary = this.summaries.latest(trigger.conversationId);
     const messages = this.messages
       .finishedBetween(trigger.conversationId, summary?.throughMessageId ?? null, trigger.id, MAX_LOADED_MESSAGES)
-      .filter((m) => m.authorKind !== 'system' && (m.content.trim() || m.attachments.length));
+      .filter((m) => (m.authorKind !== 'system' || m.from) && (m.content.trim() || m.attachments.length))
+      .map(forAgents);
     const plan = planContext(messages, this.limits);
     let recent = plan.recent;
     let usage: TokenUsage | null = null;
@@ -747,6 +1185,32 @@ export class AgentRunner {
     this.cancelConversations([conversationId]);
   }
 
+  /** Stops every reply in the workspace, and whatever would have followed them. */
+  cancelWorkspace(workspaceId: string): void {
+    const runs = [...this.active.values()].filter((run) => run.workspaceId === workspaceId);
+    for (const run of runs) run.request.stopped = true;
+    for (const run of runs) run.controller.abort();
+  }
+
+  /** The replies being written or waiting for their turn in a workspace. */
+  activeReplies(workspaceId: string): ActiveReply[] {
+    return [...this.active]
+      .filter(([, run]) => run.workspaceId === workspaceId)
+      .map(([runId, run]) => ({
+        runId,
+        conversationId: run.conversationId,
+        agentName: run.agentName,
+        needsApproval: this.commands.live(run.conversationId).some((c) => c.runId === runId && c.state === 'awaiting-approval')
+      }));
+  }
+
+  /** What a workspace's agents used today and in the last 7 days. */
+  usage(workspaceId: string): WorkspaceUsage {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    return this.runs.usage(workspaceId, { today: today.toISOString(), week: new Date(today.getTime() - 6 * DAY).toISOString() });
+  }
+
   isRunning(runId: string): boolean {
     return this.active.has(runId);
   }
@@ -765,6 +1229,13 @@ export class AgentRunner {
     this.closed = true;
     for (const run of this.active.values()) run.controller.abort();
   }
+}
+
+/** How a task is handed to the agent it was assigned to. */
+function taskRequest(task: Task): string {
+  const who = task.assignee?.kind === 'agent' ? `@${task.assignee.name} ` : '';
+  const due = task.dueAt ? ` (due ${formatLocal(new Date(task.dueAt))})` : '';
+  return `${who}please work on task #${task.number}: ${task.title}${due}${task.notes ? `\n${task.notes}` : ''}`;
 }
 
 function formatSeconds(ms: number): string {

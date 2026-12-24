@@ -17,6 +17,8 @@ interface MessageRow {
   input_tokens: number | null;
   output_tokens: number | null;
   change_set_id: string | null;
+  from_conversation_id: string | null;
+  from_department: string | null;
 }
 
 const toMessage = (row: MessageRow): Message => ({
@@ -35,6 +37,7 @@ const toMessage = (row: MessageRow): Message => ({
       : null,
   changeSetId: row.change_set_id,
   attachments: [],
+  from: row.from_department === null ? null : { conversationId: row.from_conversation_id, department: row.from_department },
   createdAt: row.created_at
 });
 
@@ -75,7 +78,7 @@ export class MessageRepository {
 
   /**
    * Finished messages after `afterId` (all, when null) up to and including `untilId`, oldest
-   * first; at most the newest `limit`.
+   * first; at most the newest `limit` (-1 for no limit).
    */
   finishedBetween(conversationId: string, afterId: string | null, untilId: string, limit: number): Message[] {
     const after = afterId ? 'AND m.rowid > (SELECT rowid FROM messages WHERE id = ?)' : '';
@@ -94,12 +97,13 @@ export class MessageRepository {
   private withAttachments(messages: Message[]): Message[] {
     if (messages.length === 0) return messages;
     const byMessage = new Map(messages.map((m) => [m.id, m]));
+    // One JSON parameter: a whole chat can have more messages than SQLite allows parameters.
     const rows = this.db
       .prepare(
         `SELECT id, message_id, name, mime, size FROM attachments
-         WHERE message_id IN (${messages.map(() => '?').join(', ')}) ORDER BY message_id, position`
+         WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY message_id, position`
       )
-      .all(...byMessage.keys()) as unknown as { id: string; message_id: string; name: string; mime: ImageMime; size: number }[];
+      .all(JSON.stringify([...byMessage.keys()])) as unknown as { id: string; message_id: string; name: string; mime: ImageMime; size: number }[];
     for (const row of rows) byMessage.get(row.message_id)?.attachments.push({ id: row.id, name: row.name, mime: row.mime, size: row.size });
     return messages;
   }
@@ -113,6 +117,7 @@ export class MessageRepository {
     status?: MessageStatus;
     error?: string | null;
     runId?: string | null;
+    from?: Message['from'];
   }): Message {
     const message: Message = {
       id: newId(),
@@ -127,13 +132,14 @@ export class MessageRepository {
       usage: null,
       changeSetId: null,
       attachments: [],
+      from: input.from ?? null,
       createdAt: nowIso()
     };
     runNamed(
       this.db,
-      `INSERT INTO messages (id, conversation_id, author_kind, author_id, author_name, content, status, error, run_id, created_at)
-       VALUES (@id, @conversationId, @authorKind, @authorId, @authorName, @content, @status, @error, @runId, @createdAt)`,
-      message
+      `INSERT INTO messages (id, conversation_id, author_kind, author_id, author_name, content, status, error, run_id, from_conversation_id, from_department, created_at)
+       VALUES (@id, @conversationId, @authorKind, @authorId, @authorName, @content, @status, @error, @runId, @fromConversationId, @fromDepartment, @createdAt)`,
+      { ...message, fromConversationId: message.from?.conversationId ?? null, fromDepartment: message.from?.department ?? null }
     );
     return message;
   }

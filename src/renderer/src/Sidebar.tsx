@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { Workspace } from '../../shared/domain';
 import type { Selection } from './App';
-import { cacheConversation, errorText, useConversations, useUpdates } from './data';
+import { cacheConversation, errorText, useActiveReplies, useConversations, useUpdates } from './data';
 
 interface SidebarProps {
   workspaces: Workspace[];
@@ -77,6 +77,7 @@ function WorkspaceItem(props: {
               onClick={() => onSelect({ workspaceId: workspace.id, conversationId: c.id })}
             >
               # {c.title}
+              <Working workspaceId={workspace.id} conversationId={c.id} />
             </button>
           ))}
           {adding ? (
@@ -96,6 +97,16 @@ function WorkspaceItem(props: {
       )}
     </div>
   );
+}
+
+/** Shows that agents are working in a department, or wait there for the user. */
+function Working({ workspaceId, conversationId }: { workspaceId: string; conversationId: string }) {
+  const here = useActiveReplies(workspaceId).data?.filter((r) => r.conversationId === conversationId) ?? [];
+  if (here.length === 0) return null;
+  const waiting = here.some((r) => r.needsApproval);
+  const names = here.map((r) => `@${r.agentName}`).join(', ');
+  const label = waiting ? 'Waiting for your approval to run a command' : `Working: ${names}`;
+  return <span className={waiting ? 'working needs-you' : 'working'} role="img" aria-label={label} title={label} />;
 }
 
 function NewConversationForm({ workspaceId, onDone }: { workspaceId: string; onDone(id: string | null): void }) {

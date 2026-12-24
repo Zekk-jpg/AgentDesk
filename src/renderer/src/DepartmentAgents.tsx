@@ -134,6 +134,8 @@ function AgentForm({ workspace, conversation, agent, members, onDone, own, gener
     };
   });
   const [nameTyped, setNameTyped] = useState(agent !== null);
+  const isContact = agent !== null && (members.find((m) => m.id === conversation.contactAgentId) ?? members[0])?.id === agent.id;
+  const [contact, setContact] = useState(isContact);
   const [addingProvider, setAddingProvider] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -167,8 +169,8 @@ function AgentForm({ workspace, conversation, agent, members, onDone, own, gener
     setBusy(true);
     setError(null);
     try {
-      if (agent) await window.agentDesk.agents.update(agent.id, form);
-      else await window.agentDesk.agents.create(conversation.id, form);
+      const saved = agent ? await window.agentDesk.agents.update(agent.id, form) : await window.agentDesk.agents.create(conversation.id, form);
+      if (contact && !isContact) await window.agentDesk.conversations.setContact(conversation.id, saved.id);
       onDone();
     } catch (err) {
       setError(errorText(err));
@@ -268,6 +270,19 @@ function AgentForm({ workspace, conversation, agent, members, onDone, own, gener
               : 'Needs the "Read and change files" tools.'}
           </span>
         </div>
+        {members.some((m) => m.id !== agent?.id) && (
+          <div className="field">
+            <label className="check">
+              <input type="checkbox" checked={contact} disabled={isContact} onChange={(e) => setContact(e.target.checked)} />
+              Answers for #{conversation.title}
+            </label>
+            <span className="muted small">
+              {isContact
+                ? 'Gets what other departments write to this one. Choose another agent for it there.'
+                : 'Gets what other departments write to this one, unless they name another agent.'}
+            </span>
+          </div>
+        )}
         <label>
           Max steps per reply
           <input

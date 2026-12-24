@@ -20,6 +20,7 @@ import { ProviderService } from './services/providerService';
 import { TaskService } from './services/taskService';
 import { UpdateService, type Updater } from './services/updateService';
 import type { EventSink } from './services/events';
+import { WorkspaceRules } from './services/workspaceRules';
 
 const isDev = !app.isPackaged;
 const devServerUrl = isDev ? process.env.ELECTRON_RENDERER_URL : undefined;
@@ -170,7 +171,7 @@ if (!app.requestSingleInstanceLock()) {
       unsupportedReason: updateUnsupportedReason()
     });
     updates.start();
-    registerIpc({ dataDir, services, providers, agents, runner: agentRunner, changeSets, commands, audit, commandRules: new CommandRules(db, broadcast), git: new GitService(db, broadcast), tasks, updates, isTrustedUrl });
+    registerIpc({ dataDir, services, providers, agents, runner: agentRunner, changeSets, commands, audit, commandRules: new CommandRules(db, broadcast), git: new GitService(db, broadcast), tasks, workspaceRules: new WorkspaceRules(db, broadcast), updates, isTrustedUrl });
     providers.importLegacyKeys().catch((error: unknown) => console.error('[providers] importing saved keys failed:', error));
 
     createMainWindow();

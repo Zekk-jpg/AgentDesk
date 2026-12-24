@@ -6,6 +6,7 @@ interface ConversationRow {
   id: string;
   workspace_id: string;
   title: string;
+  contact_agent_id: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -14,6 +15,7 @@ const toConversation = (row: ConversationRow): Conversation => ({
   id: row.id,
   workspaceId: row.workspace_id,
   title: row.title,
+  contactAgentId: row.contact_agent_id,
   createdAt: row.created_at,
   updatedAt: row.updated_at
 });
@@ -35,7 +37,7 @@ export class ConversationRepository {
 
   create(workspaceId: string, title: string): Conversation {
     const now = nowIso();
-    const conversation: Conversation = { id: newId(), workspaceId, title, createdAt: now, updatedAt: now };
+    const conversation: Conversation = { id: newId(), workspaceId, title, contactAgentId: null, createdAt: now, updatedAt: now };
     runNamed(
       this.db,
       `INSERT INTO conversations (id, workspace_id, title, created_at, updated_at)
@@ -51,6 +53,10 @@ export class ConversationRepository {
     const next: Conversation = { ...existing, title, updatedAt: nowIso() };
     runNamed(this.db, 'UPDATE conversations SET title = @title, updated_at = @updatedAt WHERE id = @id', next);
     return next;
+  }
+
+  setContact(id: string, agentId: string | null): void {
+    this.db.prepare('UPDATE conversations SET contact_agent_id = ? WHERE id = ?').run(agentId, id);
   }
 
   /** Marks the conversation as active now (e.g. a new message arrived). */

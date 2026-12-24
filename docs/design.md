@@ -46,6 +46,7 @@ locks.
 | `conversation_summaries` | Compacted history for long conversations |
 | `audit_events` | The activity log: notable actions, append-only (see below) |
 | `command_rules` | Commands allowed to run without asking, per workspace and folder |
+| `workspace_rules` | Standing rules given to every agent of the workspace |
 
 ## Main-process services
 
@@ -117,7 +118,7 @@ Each phase ends with something that runs, with tests. Done: phases 1 to 6.
    task board.
    - A finished reply's `@mentions` of other agents in the conversation start them, after it
      (mentions in code don't count; agents can't pull in agents from outside the
-     conversation). Limits: 4 hand-overs in a row and 12 agent replies per message from the
+     conversation). Limits (until departments worked together, see below): 4 hand-overs in a row and 12 agent replies per message from the
      person; when a limit stops a chain, a system note in the conversation says so.
    - Replies queued behind another show "waiting for its turn"; Stop all cancels every reply
      in the conversation, queued ones included.
@@ -190,6 +191,46 @@ Each phase ends with something that runs, with tests. Done: phases 1 to 6.
   independent agent in each, and runs, messages, change sets and tasks point at the right one.
   Agents that were in no conversation are kept without a department: they can only be copied
   from or deleted (Settings shows them while there are any). Existing providers became general.
+
+### After phase 6: departments working together
+
+- `#Department` in a message writes to another department of the workspace, the way `@name`
+  asks an agent of the own one. The user and agents use it alike. The whole message is copied
+  into that department's chat, marked with where it came from (`messages.from_*`), and its
+  contact answers: the agent chosen for it, else its first; `#Department @name` picks another.
+  The whole chat of the asking department goes along as text with every request, so the answering
+  agent knows what it is about. The user can cut that to a number of tokens, or to only the
+  message (`workspaces.chat_token_limit`). If a model refuses it as too long, the newest part
+  that fits is sent, and the chat says so.
+  Names match by the longest title, ignoring case (and the Turkish i's); code doesn't count.
+- The answer is copied back. An agent that asked continues once, when all its answers are in;
+  if it was itself asked, its own answer then goes to whoever asked it. A reply that hands on to
+  a colleague passes the duty to answer along. If no answer comes (error, stopped, no agent),
+  the asking chat gets a note, and the agent isn't started again when nobody answered.
+  Who waits for what is kept in memory: closing the app ends it, like the replies themselves.
+- A task an agent gives to another agent starts it the same way, when the giving reply is done.
+  Tasks the user assigns still wait for Ask. Tasks can have a due time; agents see it, and the
+  board marks overdue ones. Nothing is started just because a due time passes.
+- There is no limit on hand-overs any more (phase 4 had 4 in a row and 12 replies). Instead every
+  agent is told by AgentDesk where it works, who its colleagues are, the time, how
+  many tokens this request and the one before took, its own speed in tokens per second, and to
+  keep messages short (`workplace.ts`). Agents never get prices, balances or the workspace's
+  totals, and not why another agent's reply failed (a provider's error can name the balance).
+- Company rules (`workspace_rules`) are given to every agent of the workspace with every reply.
+  The user adds them in the Workspace tab or from a message ("Make this a rule"); an agent saves
+  one with `save_rule` when the user says how to work: the user is the boss, there are no rules
+  but theirs, and whatever they say about the work is one. Only text the user wrote in
+  that chat can be saved, so a file or another agent can't plant a rule; the chat shows it.
+  A newer word can replace older rules, but only one in the message being answered.
+- The token limit per request (`workspaces.token_limit`, off by default) is enforced by
+  AgentDesk over all departments: a reply sums up while there is room for one more call, and
+  nothing more starts. Agents may set or lower it when the user complains about spending; they
+  can raise it only to a number the user names in the message being answered. The last call can still take it slightly over. Usage that a provider
+  doesn't report is estimated.
+- `read_department` lets an agent read the latest messages of another department of the
+  workspace. File changes that aren't applied yet stay visible only in their own department.
+- The sidebar marks departments that are working or wait for approval; "Stop all agents" in the
+  Workspace tab stops every reply of the workspace and what would have followed.
 
 ### After phase 6: running commands
 

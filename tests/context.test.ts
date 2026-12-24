@@ -19,6 +19,7 @@ function msg(content: string, extra: Partial<Message> = {}): Message {
     usage: null,
     changeSetId: null,
     attachments: [],
+  from: null,
     createdAt: '',
     ...extra
   };

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { ApprovalMode, Conversation, ConversationSummary, ImageMime, Message, Workspace } from '../../shared/domain';
 import { transaction, type Db } from '../db/sqlite';
+import { AgentRepository } from '../repositories/agentRepository';
 import { AttachmentRepository } from '../repositories/attachmentRepository';
 import { ConversationRepository } from '../repositories/conversationRepository';
 import { MessageRepository, type MessagePage } from '../repositories/messageRepository';
@@ -48,6 +49,7 @@ export class AppServices {
   readonly workspaces: WorkspaceRepository;
   readonly conversations: ConversationRepository;
   readonly messages: MessageRepository;
+  private readonly agents: AgentRepository;
   private readonly attachments: AttachmentRepository;
   private readonly summaries: SummaryRepository;
   private readonly audit: AuditLog;
@@ -60,6 +62,7 @@ export class AppServices {
     this.workspaces = new WorkspaceRepository(db);
     this.conversations = new ConversationRepository(db);
     this.messages = new MessageRepository(db);
+    this.agents = new AgentRepository(db);
     this.attachments = new AttachmentRepository(db);
     this.summaries = new SummaryRepository(db);
     this.audit = new AuditLog(db, events);
@@ -176,6 +179,16 @@ export class AppServices {
     this.hooks.beforeConversationsRemoved?.([id]);
     this.conversations.delete(id);
     this.events.emit({ type: 'conversation.removed', workspaceId: conversation.workspaceId, conversationId: id });
+  }
+
+  /** Chooses the agent that answers when other departments write to this one; null for its first. */
+  setContact(id: string, agentId: string | null): Conversation {
+    if (!this.conversations.get(id)) throw new UserError('Department not found.');
+    if (agentId !== null && !this.agents.listMembers(id).some((a) => a.id === agentId)) throw new UserError('Agent not found in this department.');
+    this.conversations.setContact(id, agentId);
+    const conversation = this.conversations.get(id)!;
+    this.events.emit({ type: 'conversation.changed', workspaceId: conversation.workspaceId, conversationId: id });
+    return conversation;
   }
 
   // ---- messages ----------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent } from 'react';
 import type { Agent, AttachmentInfo, CommandDecision, Conversation, LiveCommand, Message, ToolStep, Workspace } from '../../shared/domain';
 import { AgentsBar } from './DepartmentAgents';
-import { errorText, useChangeSets, useImageUrl, useLiveCommands, useMembers, useMessages, useRunSteps, useSummary } from './data';
+import { errorText, useChangeSets, useImageUrl, useLiveCommands, useMembers, useMessages, useRunSteps, useConversations, useSummary } from './data';
 
 /** Matches the main process's limits, so mistakes show before sending. */
 const MAX_IMAGES = 4;
@@ -18,19 +18,21 @@ interface PendingImage {
 export function ChatView({
   workspace,
   conversation,
-  onReviewChanges
+  onReviewChanges,
+  onOpenConversation
 }: {
   workspace: Workspace;
   conversation: Conversation;
   onReviewChanges(changeSetId: string): void;
+  onOpenConversation(id: string): void;
 }) {
   return (
     <div className="chat">
       <ChatHeader conversation={conversation} workspace={workspace} />
       <AgentsBar workspace={workspace} conversation={conversation} />
       <SummaryNote conversationId={conversation.id} />
-      <MessageList conversationId={conversation.id} workspaceId={workspace.id} onReviewChanges={onReviewChanges} />
-      <Composer conversationId={conversation.id} />
+      <MessageList conversationId={conversation.id} workspaceId={workspace.id} onReviewChanges={onReviewChanges} onOpenConversation={onOpenConversation} />
+      <Composer conversationId={conversation.id} workspaceId={workspace.id} />
     </div>
   );
 }
@@ -121,11 +123,13 @@ function ChatHeader({ conversation, workspace }: { conversation: Conversation; w
 function MessageList({
   conversationId,
   workspaceId,
-  onReviewChanges
+  onReviewChanges,
+  onOpenConversation
 }: {
   conversationId: string;
   workspaceId: string;
   onReviewChanges(changeSetId: string): void;
+  onOpenConversation(id: string): void;
 }) {
   const query = useMessages(conversationId);
   const commands = useLiveCommands(conversationId).data ?? [];
@@ -158,7 +162,7 @@ function MessageList({
       )}
       {query.isError && <p className="error">{errorText(query.error)}</p>}
       {query.isSuccess && messages.length === 0 && (
-        <p className="muted empty-chat">No messages yet. Add an agent above, then write to it; with more than one agent, mention who should answer with @name.</p>
+        <p className="muted empty-chat">No messages yet. Add an agent above, then write to it; with more than one agent, mention who should answer with @name. Write #department to ask another department.</p>
       )}
       {messages.map((m) => (
         <MessageItem
@@ -169,6 +173,7 @@ function MessageList({
           command={m.runId ? commands.find((c) => c.runId === m.runId) : undefined}
           workspaceId={workspaceId}
           onReviewChanges={onReviewChanges}
+          onOpenConversation={onOpenConversation}
         />
       ))}
     </div>
@@ -182,7 +187,8 @@ function MessageItem({
   waiting,
   command,
   workspaceId,
-  onReviewChanges
+  onReviewChanges,
+  onOpenConversation
 }: {
   message: Message;
   waiting: boolean;
@@ -190,11 +196,14 @@ function MessageItem({
   command: LiveCommand | undefined;
   workspaceId: string;
   onReviewChanges(changeSetId: string): void;
+  onOpenConversation(id: string): void;
 }) {
   const time = new Date(message.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   const author =
     message.authorKind === 'agent' ? `@${message.authorName ?? 'agent'}` : message.authorKind === 'user' ? 'You' : 'System';
   const streaming = message.status === 'streaming';
+  const from = message.from;
+  const open = from?.conversationId ? () => onOpenConversation(from.conversationId!) : null;
   const [stopping, setStopping] = useState(false);
   const steps = useRunSteps(message.authorKind === 'agent' ? message.runId : null).data ?? [];
   const current = streaming ? steps.findLast((s) => s.status === 'running') : undefined;
@@ -216,6 +225,14 @@ function MessageItem({
     return (
       <p className="msg-system small" role="note">
         {message.content}
+        {open && (
+          <>
+            {' '}
+            <button className="link-btn small" onClick={open}>
+              Open #{from!.department}
+            </button>
+          </>
+        )}
       </p>
     );
   }
@@ -234,6 +251,18 @@ function MessageItem({
     <article className={`msg msg-${message.authorKind} msg-${message.status}`} aria-busy={streaming}>
       <div className="msg-meta">
         <span className="msg-author">{author}</span>
+        {from && (
+          <span className="muted small">
+            from{' '}
+            {open ? (
+              <button className="link-btn small" onClick={open} title={`Open #${from.department}`}>
+                #{from.department}
+              </button>
+            ) : (
+              `#${from.department}`
+            )}
+          </span>
+        )}
         <time dateTime={message.createdAt} title={new Date(message.createdAt).toLocaleString()}>
           {time}
         </time>
@@ -245,6 +274,7 @@ function MessageItem({
             </button>
           </>
         )}
+        {message.authorKind === 'user' && message.content && <MakeRule workspaceId={workspaceId} text={message.content} />}
       </div>
       {steps.length > 0 && <ToolSteps steps={steps} live={streaming} />}
       {command && <CommandCard command={command} />}
@@ -274,6 +304,30 @@ function MessageItem({
     </article>
   );
 }
+
+/** Turns what the user wrote into a rule for every agent of the workspace. */
+function MakeRule({ workspaceId, text }: { workspaceId: string; text: string }) {
+  const [state, setState] = useState<'idle' | 'saved' | { error: string }>('idle');
+  if (state === 'saved') return <span className="muted small">Saved as a rule for all agents</span>;
+  const save = async () => {
+    try {
+      // Who it was addressed to isn't part of the rule.
+      await window.agentDesk.workspaceRules.add(workspaceId, text.replace(/^(?:\s*@[A-Za-z][\w-]*[\s,:]*)+/, ''));
+      setState('saved');
+    } catch (err) {
+      setState({ error: errorText(err) });
+    }
+  };
+  return (
+    <>
+      <button className="link-btn small make-rule" onClick={() => void save()} title="Every agent in every department keeps to it from now on">
+        Make this a rule
+      </button>
+      {state !== 'idle' && <span className="error small">{state.error}</span>}
+    </>
+  );
+}
+
 function AttachedImage({ attachment }: { attachment: AttachmentInfo }) {
   const url = useImageUrl(attachment.id);
   const [large, setLarge] = useState(false);
@@ -464,7 +518,22 @@ function mentionAt(text: string, caret: number): { start: number; query: string 
   return { start: caret - match[1]!.length - 1, query: match[1]! };
 }
 
-function Composer({ conversationId }: { conversationId: string }) {
+/** The `#partial` department being typed just before the caret, if any (names may have spaces). */
+function departmentAt(text: string, caret: number): { start: number; query: string } | null {
+  const match = /(?:^|[^\p{L}\p{N}_#/&@])#([^\s#@`][^#@`\n]{0,60})?$/u.exec(text.slice(0, caret));
+  if (!match) return null;
+  const query = match[1] ?? '';
+  return { start: caret - query.length - 1, query };
+}
+
+interface Candidate {
+  key: string;
+  /** What is written into the message. */
+  text: string;
+  hint: string;
+}
+
+function Composer({ conversationId, workspaceId }: { conversationId: string; workspaceId: string }) {
   const [text, setText] = useState('');
   const [caret, setCaret] = useState(0);
   const [sending, setSending] = useState(false);
@@ -474,6 +543,7 @@ function Composer({ conversationId }: { conversationId: string }) {
   const input = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const members = useMembers(conversationId);
+  const departments = (useConversations(workspaceId).data ?? []).filter((c) => c.id !== conversationId);
   const messages = useMessages(conversationId);
   // Replies in progress; their Stop buttons live here so they never scroll out of view.
   const replying = (messages.data?.pages[0]?.messages ?? []).filter((m) => m.status === 'streaming' && m.runId);
@@ -531,14 +601,22 @@ function Composer({ conversationId }: { conversationId: string }) {
   };
 
   const mention = mentionAt(text, caret);
-  const candidates: Agent[] = mention
-    ? (members.data ?? []).filter((a) => a.name.toLowerCase().startsWith(mention.query.toLowerCase()))
-    : [];
+  const department = mention ? null : departmentAt(text, caret);
+  const candidates: Candidate[] = mention
+    ? (members.data ?? [])
+        .filter((a: Agent) => a.name.toLowerCase().startsWith(mention.query.toLowerCase()))
+        .map((a) => ({ key: a.id, text: `@${a.name}`, hint: a.description }))
+    : department
+      ? departments
+          .filter((c) => c.title.toLowerCase().startsWith(department.query.toLowerCase()))
+          .map((c) => ({ key: c.id, text: `#${c.title}`, hint: 'Ask this department' }))
+      : [];
+  const completing = mention ?? department;
 
-  const complete = (agent: Agent) => {
-    if (!mention) return;
-    const next = `${text.slice(0, mention.start)}@${agent.name} ${text.slice(caret)}`;
-    const position = mention.start + agent.name.length + 2;
+  const complete = (candidate: Candidate) => {
+    if (!completing) return;
+    const next = `${text.slice(0, completing.start)}${candidate.text} ${text.slice(caret)}`;
+    const position = completing.start + candidate.text.length + 1;
     setText(next);
     setCaret(position);
     requestAnimationFrame(() => {
@@ -640,19 +718,19 @@ function Composer({ conversationId }: { conversationId: string }) {
         </div>
       )}
       {candidates.length > 0 && (
-        <div className="mention-list" role="listbox" aria-label="Mention an agent">
-          {candidates.slice(0, 6).map((agent, i) => (
+        <div className="mention-list" role="listbox" aria-label={mention ? 'Mention an agent' : 'Ask a department'}>
+          {candidates.slice(0, 6).map((candidate, i) => (
             <button
               type="button"
               role="option"
               aria-selected={i === 0}
-              key={agent.id}
+              key={candidate.key}
               className={i === 0 ? 'mention active' : 'mention'}
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => complete(agent)}
+              onClick={() => complete(candidate)}
             >
-              @{agent.name}
-              {agent.description && <span className="muted small"> {agent.description}</span>}
+              {candidate.text}
+              {candidate.hint && <span className="muted small"> {candidate.hint}</span>}
             </button>
           ))}
           <span className="muted small mention-hint">Tab to complete</span>

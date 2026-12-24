@@ -87,7 +87,7 @@ export function App() {
 
   let main;
   if (showSettings) main = <SettingsView />;
-  else if (workspace && conversation) main = <ChatView key={conversation.id} workspace={workspace} conversation={conversation} onReviewChanges={reviewChanges} />;
+  else if (workspace && conversation) main = <ChatView key={conversation.id} workspace={workspace} conversation={conversation} onReviewChanges={reviewChanges} onOpenConversation={(conversationId) => select({ workspaceId: workspace.id, conversationId })} />;
   else main = <EmptyState hasWorkspaces={(workspaces.data?.length ?? 0) > 0} onAddWorkspace={addWorkspace} />;
 
   return (

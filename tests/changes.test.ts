@@ -76,10 +76,10 @@ describe('sandbox', () => {
 describe('tools', () => {
   it('offers tools by access level, with JSON schemas', () => {
     expect(toolsFor('none')).toEqual([]);
-    expect(toolsFor('read').map((t) => t.name)).toEqual(['list_files', 'read_file', 'search_files', 'list_tasks', 'create_task', 'update_task']);
+    expect(toolsFor('read').map((t) => t.name)).toEqual(['list_files', 'read_file', 'search_files', 'list_tasks', 'create_task', 'update_task', 'read_department', 'save_rule']);
     const specs = toolSpecs(toolsFor('write'));
     expect(specs.map((s) => s.name)).toEqual([
-      'list_files', 'read_file', 'search_files', 'write_file', 'edit_file', 'delete_file', 'list_tasks', 'create_task', 'update_task'
+      'list_files', 'read_file', 'search_files', 'write_file', 'edit_file', 'delete_file', 'list_tasks', 'create_task', 'update_task', 'read_department', 'save_rule'
     ]);
     const edit = specs.find((s) => s.name === 'edit_file')!;
     expect(edit.inputSchema).toMatchObject({ type: 'object', required: ['path', 'old_text', 'new_text'] });

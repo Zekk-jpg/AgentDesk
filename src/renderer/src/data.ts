@@ -28,6 +28,9 @@ export const keys = {
   servers: ['local-servers'] as const,
   updates: ['updates'] as const,
   commandRules: (workspaceId: string) => ['command-rules', workspaceId] as const,
+  workspaceRules: (workspaceId: string) => ['workspace-rules', workspaceId] as const,
+  active: (workspaceId: string) => ['active', workspaceId] as const,
+  usage: (workspaceId: string) => ['usage', workspaceId] as const,
   audit: (workspaceId: string | null, category: AuditCategory | null) => ['audit', workspaceId ?? '*', category ?? '*'] as const
 };
 
@@ -125,6 +128,18 @@ export const useMessages = (conversationId: string) =>
 export const useCommandRules = (workspaceId: string) =>
   useQuery({ queryKey: keys.commandRules(workspaceId), queryFn: () => api().commandRules.list(workspaceId) });
 
+/** The rules every agent of a workspace gets. */
+export const useWorkspaceRules = (workspaceId: string) =>
+  useQuery({ queryKey: keys.workspaceRules(workspaceId), queryFn: () => api().workspaceRules.list(workspaceId) });
+
+/** Replies in progress in any of a workspace's departments. */
+export const useActiveReplies = (workspaceId: string) =>
+  useQuery({ queryKey: keys.active(workspaceId), queryFn: () => api().runs.active(workspaceId) });
+
+/** Tokens a workspace's agents used. */
+export const useUsage = (workspaceId: string) =>
+  useQuery({ queryKey: keys.usage(workspaceId), queryFn: () => api().runs.usage(workspaceId) });
+
 /** Activity log entries (one workspace's, or all), newest first, a page at a time. */
 export const useAudit = (workspaceId: string | null, category: AuditCategory | null) =>
   useInfiniteQuery({
@@ -205,14 +220,24 @@ function applyEvent(client: QueryClient, event: AppEvent): void {
           ? list.map((c) => (c.id === event.command.id ? event.command : c))
           : [...list, event.command]
       );
+      // It started waiting for approval, or was just allowed (later events only add output).
+      if (!event.command.output) void client.invalidateQueries({ queryKey: ['active'] });
       break;
     case 'command.ended':
       client.setQueryData<LiveCommand[]>(keys.commands(event.conversationId), (list) => list?.filter((c) => c.id !== event.commandId));
+      void client.invalidateQueries({ queryKey: ['active'] });
       // A command may have changed files or made commits.
       void client.invalidateQueries({ queryKey: ['git'] });
       break;
     case 'command_rules.changed':
       void client.invalidateQueries({ queryKey: keys.commandRules(event.workspaceId) });
+      break;
+    case 'workspace_rules.changed':
+      void client.invalidateQueries({ queryKey: keys.workspaceRules(event.workspaceId) });
+      break;
+    case 'activity.changed':
+      void client.invalidateQueries({ queryKey: keys.active(event.workspaceId) });
+      void client.invalidateQueries({ queryKey: keys.usage(event.workspaceId) });
       break;
     case 'audit.added':
       void client.invalidateQueries({ queryKey: ['audit'] });

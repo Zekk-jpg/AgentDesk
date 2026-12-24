@@ -26,6 +26,7 @@ const api: AgentDeskApi = {
     list: (workspaceId) => invoke(IpcChannel.conversationsList, workspaceId),
     create: (workspaceId, title) => invoke(IpcChannel.conversationsCreate, workspaceId, title),
     rename: (id, title) => invoke(IpcChannel.conversationsRename, id, title),
+    setContact: (id, agentId) => invoke(IpcChannel.conversationsSetContact, id, agentId),
     delete: (id) => invoke(IpcChannel.conversationsDelete, id),
     summary: (id) => invoke(IpcChannel.conversationsSummary, id)
   },
@@ -56,7 +57,17 @@ const api: AgentDeskApi = {
   runs: {
     cancel: (runId) => invoke(IpcChannel.runsCancel, runId),
     steps: (runId) => invoke(IpcChannel.runsSteps, runId),
-    cancelConversation: (conversationId) => invoke(IpcChannel.runsCancelConversation, conversationId)
+    cancelConversation: (conversationId) => invoke(IpcChannel.runsCancelConversation, conversationId),
+    cancelWorkspace: (workspaceId) => invoke(IpcChannel.runsCancelWorkspace, workspaceId),
+    active: (workspaceId) => invoke(IpcChannel.runsActive, workspaceId),
+    usage: (workspaceId) => invoke(IpcChannel.runsUsage, workspaceId)
+  },
+  workspaceRules: {
+    list: (workspaceId) => invoke(IpcChannel.workspaceRulesList, workspaceId),
+    add: (workspaceId, text) => invoke(IpcChannel.workspaceRulesAdd, workspaceId, text),
+    remove: (id) => invoke(IpcChannel.workspaceRulesRemove, id),
+    setTokenLimit: (workspaceId, limit) => invoke(IpcChannel.workspaceRulesSetTokenLimit, workspaceId, limit),
+    setChatLimit: (workspaceId, limit) => invoke(IpcChannel.workspaceRulesSetChatLimit, workspaceId, limit)
   },
   commands: {
     live: (conversationId) => invoke(IpcChannel.commandsLive, conversationId),

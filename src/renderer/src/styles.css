@@ -1651,3 +1651,66 @@ p.git-bar {
   gap: 6px;
   flex-wrap: wrap;
 }
+
+/* A department whose agents are working, or wait for the user. */
+.working {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: working 1.4s ease-in-out infinite;
+}
+.working.needs-you {
+  background: var(--error);
+  animation: none;
+}
+@keyframes working {
+  50% {
+    opacity: 0.3;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .working {
+    animation: none;
+  }
+}
+
+.make-rule {
+  margin-left: auto;
+  opacity: 0;
+}
+.msg:hover .make-rule,
+.make-rule:focus-visible {
+  opacity: 1;
+}
+
+.rule-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.rule-add {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+}
+.rule-add textarea {
+  width: 100%;
+}
+
+.task-edit input[type='datetime-local'] {
+  margin-left: 6px;
+}
+
+.usage-list {
+  margin: 4px 0;
+  padding: 0;
+  list-style: none;
+}
+.usage-list li {
+  display: flex;
+  justify-content: space-between;
+}

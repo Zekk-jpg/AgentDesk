@@ -13,6 +13,7 @@ import type { CommandService } from './services/commandService';
 import { UserError } from './services/errors';
 import type { ProviderService } from './services/providerService';
 import type { TaskService } from './services/taskService';
+import type { WorkspaceRules } from './services/workspaceRules';
 import type { UpdateService } from './services/updateService';
 
 export interface IpcDeps {
@@ -27,6 +28,7 @@ export interface IpcDeps {
   commandRules: CommandRules;
   git: GitService;
   tasks: TaskService;
+  workspaceRules: WorkspaceRules;
   updates: UpdateService;
   /** Whether a frame URL belongs to our own renderer (not a remote or injected page). */
   isTrustedUrl(url: string): boolean;
@@ -59,7 +61,8 @@ const taskFields = z
     assignee: z
       .union([z.object({ kind: z.literal('user') }).strict(), z.object({ kind: z.literal('agent'), agentId: id }).strict()])
       .nullable()
-      .optional()
+      .optional(),
+    dueAt: z.string().max(40).nullable().optional()
   })
   .strict();
 
@@ -93,7 +96,7 @@ function makeHandle(deps: IpcDeps) {
 
 export function registerIpc(deps: IpcDeps): void {
   const handle = makeHandle(deps);
-  const { services, providers, agents, runner, changeSets, commands, audit, commandRules, git, tasks } = deps;
+  const { services, providers, agents, runner, changeSets, commands, audit, commandRules, git, tasks, workspaceRules } = deps;
 
   handle(IpcChannel.appInfo, z.tuple([]), (): AppInfo => ({
     name: app.getName(),
@@ -152,6 +155,9 @@ export function registerIpc(deps: IpcDeps): void {
   );
   handle(IpcChannel.conversationsRename, z.tuple([id, z.string().max(500)]), ([conversationId, title]) =>
     services.renameConversation(conversationId, title)
+  );
+  handle(IpcChannel.conversationsSetContact, z.tuple([id, id.nullable()]), ([conversationId, agentId]) =>
+    services.setContact(conversationId, agentId)
   );
   handle(IpcChannel.conversationsDelete, z.tuple([id]), ([conversationId]) =>
     services.deleteConversation(conversationId)
@@ -224,6 +230,24 @@ export function registerIpc(deps: IpcDeps): void {
   handle(IpcChannel.runsCancelConversation, z.tuple([id]), ([conversationId]) => {
     runner.cancelConversation(conversationId);
   });
+
+  handle(IpcChannel.runsActive, z.tuple([id]), ([workspaceId]) => runner.activeReplies(workspaceId));
+  handle(IpcChannel.runsCancelWorkspace, z.tuple([id]), ([workspaceId]) => {
+    runner.cancelWorkspace(workspaceId);
+  });
+  handle(IpcChannel.runsUsage, z.tuple([id]), ([workspaceId]) => runner.usage(workspaceId));
+
+  // ---- company rules ----
+  handle(IpcChannel.workspaceRulesList, z.tuple([id]), ([workspaceId]) => workspaceRules.list(workspaceId));
+  handle(IpcChannel.workspaceRulesAdd, z.tuple([id, z.string().max(5000)]), ([workspaceId, text]) => workspaceRules.add(workspaceId, text));
+  handle(IpcChannel.workspaceRulesRemove, z.tuple([id]), ([ruleId]) => workspaceRules.remove(ruleId));
+  handle(IpcChannel.workspaceRulesSetTokenLimit, z.tuple([id, z.number().int().nullable()]), ([workspaceId, limit]) =>
+    workspaceRules.setTokenLimit(workspaceId, limit)
+  );
+
+  handle(IpcChannel.workspaceRulesSetChatLimit, z.tuple([id, z.number().int().nullable()]), ([workspaceId, limit]) =>
+    workspaceRules.setChatLimit(workspaceId, limit)
+  );
 
   // ---- commands (only the user's decision here lets one run) ----
   handle(IpcChannel.commandsLive, z.tuple([id]), ([conversationId]) => commands.live(conversationId));

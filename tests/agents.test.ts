@@ -12,6 +12,7 @@ import { AppServices, UserError } from '../src/main/services/appServices';
 import { AuditLog } from '../src/main/services/auditLog';
 import { CommandRules } from '../src/main/services/commandRules';
 import { ChangeSetService } from '../src/main/services/changeSetService';
+import { WorkspaceRules } from '../src/main/services/workspaceRules';
 import { TaskService } from '../src/main/services/taskService';
 import { RecordingEventSink } from '../src/main/services/events';
 import { ProviderService, providerSecretId, type SecretAccess } from '../src/main/services/providerService';
@@ -447,7 +448,7 @@ describe('tool use', () => {
     const talker = await makeAgent('talker', { toolAccess: 'none' });
     await say('@reader hi');
     await say('@talker hi');
-    expect(fake.requests[0]!.tools!.map((t) => t.name)).toEqual(['list_files', 'read_file', 'search_files', 'list_tasks', 'create_task', 'update_task']);
+    expect(fake.requests[0]!.tools!.map((t) => t.name)).toEqual(['list_files', 'read_file', 'search_files', 'list_tasks', 'create_task', 'update_task', 'read_department', 'save_rule']);
     expect(fake.requests[0]!.system).toContain('but not change files');
     expect(fake.requests[1]!.tools).toBeUndefined();
     expect(fake.requests[1]!.system).toContain("can't read or change the project's files");
@@ -855,33 +856,14 @@ describe('agents talking to each other', () => {
     expect(agentService.members(conversationId).map((a) => a.name)).toEqual(['coder', 'reviewer']);
   });
 
-  it('stops agents that keep handing over to each other', async () => {
-    const ping = await makeAgent('ping');
-    const pong = await makeAgent('pong');
-    fake.script = byAgent((name) => (name === 'ping' ? 'Over to you, @pong.' : 'Back to you, @ping.'));
+  it('lets agents write to each other as often as the work needs', async () => {
+    await makeAgent('ping');
+    await makeAgent('pong');
+    let turns = 0;
+    fake.script = byAgent((name) => (++turns > 30 ? 'Finished.' : name === 'ping' ? 'Over to you, @pong.' : 'Back to you, @ping.'));
     await say('@ping start');
-
-    expect(authors()).toEqual(['ping', 'pong', 'ping', 'pong', 'ping', 'system']);
-    const notice = app.listMessages(conversationId).messages.at(-1)!;
-    expect(notice).toMatchObject({ authorKind: 'system', status: 'complete' });
-    expect(notice.content).toBe(
-      '@pong was not asked to reply: agents have handed the conversation to each other 4 times in a row. Mention an agent to continue.'
-    );
-    // A new message from the person starts a new chain.
-    fake.script = byAgent(() => 'Quiet now.');
-    await say('@pong one more');
-    expect(authors().at(-1)).toBe('pong');
-  });
-
-  it('limits how many replies one message can lead to', async () => {
-    const names = ['a1', 'a2', 'a3', 'a4'];
-    for (const name of names) await makeAgent(name);
-    // Everyone asks everyone else, so the chain fans out quickly.
-    fake.script = byAgent((name) => names.filter((n) => n !== name).map((n) => `@${n}`).join(' '));
-    await say('@a1 go');
-    const replies = authors().filter((a) => a !== 'system');
-    expect(replies).toHaveLength(12);
-    expect(app.listMessages(conversationId).messages.at(-1)!.content).toContain('has already led to 12 agent replies');
+    expect(authors()).toHaveLength(31);
+    expect(authors()).not.toContain('system');
   });
 
   it('only passes on finished replies', async () => {
@@ -982,7 +964,7 @@ describe('tasks across departments', () => {
     const design = app.createConversation(workspaceId, 'Design').id;
 
     const assigneeFrom = (conversation: string, name: string) =>
-      tasks.forAgent(workspaceId, conversation, 'x').create({ title: 'T', assignee: name }).assignee;
+      tasks.forAgent(workspaceId, conversation, { id: 'x', name: 'x' }).create({ title: 'T', assignee: name }).assignee;
     expect(assigneeFrom(general, '@coder')).toMatchObject({ agentId: coder.id, department: 'General' });
     expect(assigneeFrom(backend, '@Coder')).toMatchObject({ agentId: backendCoder.id, department: 'Backend' });
     expect(assigneeFrom(backend, 'writer')).toMatchObject({ agentId: writer.id });
@@ -1215,5 +1197,346 @@ describe('providers', () => {
     expect(await secrets.has('provider.anthropic.api-key')).toBe(false);
     await providers.importLegacyKeys(); // no duplicates on the next start
     expect(await providers.list()).toHaveLength(2);
+  });
+});
+
+describe('departments working together', () => {
+  /** Each agent answers from its own list of texts; 'ok' when it runs out. */
+  const script = (texts: Record<string, string[]>): Script => async (request) => {
+    const name = /You are @(\S+?),/.exec(request.system)![1]!;
+    request.onText(texts[name]?.shift() ?? 'ok');
+    return { stopReason: 'end', usage: { inputTokens: 900, outputTokens: 100 } };
+  };
+  const workspaceId = () => app.workspaces.list()[0]!.id;
+  const room = (id: string) =>
+    app.listMessages(id).messages.map((m) => {
+      const who = m.authorKind === 'agent' ? `@${m.authorName}` : m.authorKind;
+      return `${who}${m.from ? ` <${m.from.department}>` : ''}: ${m.content}`;
+    });
+  const order = () => fake.requests.map((r) => /You are @(\S+?),/.exec(r.system)![1]!);
+  let general: string;
+  let backend: string;
+
+  beforeEach(async () => {
+    general = conversationId;
+    await makeAgent('ali');
+    backend = app.createConversation(workspaceId(), 'Backend API').id;
+    conversationId = backend;
+    await makeAgent('veli', { description: 'APIs' });
+    await makeAgent('can');
+    conversationId = general;
+  });
+
+  it("sends an agent's whole message to a department and brings the answer back to it", async () => {
+    fake.script = script({ ali: ['Working on login. #backend api which fields does it return?', 'Thanks to that, login is done.'], veli: ['id and name.'] });
+    await say('Build the login');
+
+    expect(order()).toEqual(['ali', 'veli', 'ali']);
+    expect(room(general)).toEqual([
+      'user: Build the login',
+      '@ali: Working on login. #backend api which fields does it return?',
+      'system <Backend API>: Sent to @veli in #Backend API.',
+      '@veli <Backend API>: id and name.',
+      '@ali: Thanks to that, login is done.'
+    ]);
+    expect(room(backend)).toEqual(['@ali <General>: Working on login. #backend api which fields does it return?', '@veli: id and name.']);
+    const [, veli, ali] = fake.requests;
+    // The whole chat goes along by default; the message itself comes last.
+    expect(veli!.messages).toEqual([
+      {
+        role: 'user',
+        content:
+          'The whole chat in #General, so you know what its message to you is about. Those messages are not addressed to you:\n<chat>\n[User]: Build the login\n</chat>\n\n' +
+          '[@ali from #General]: Working on login. #backend api which fields does it return?'
+      }
+    ]);
+    expect(veli!.system).toContain('You are answering @ali of #General.');
+    expect(ali!.messages.at(-1)).toMatchObject({ role: 'user', content: expect.stringContaining('[@veli from #Backend API]: id and name.') });
+    expect(ali!.system).toContain('- #Backend API: @veli (APIs), @can');
+  });
+
+  it('asks the named agent, or the one chosen to answer for the department', async () => {
+    const can = agentService.members(backend)[1]!;
+    fake.script = script({ ali: ['#Backend API @can, look please', 'done', '#Backend API look please', 'done'] });
+    await say('one');
+    expect(order()).toEqual(['ali', 'can', 'ali']);
+    app.setContact(backend, can.id);
+    await say('two');
+    expect(order().slice(3)).toEqual(['ali', 'can', 'ali']);
+    expect(() => app.setContact(general, can.id)).toThrow(/not found in this department/);
+    agentService.remove(can.id);
+    expect(app.conversations.get(backend)!.contactAgentId).toBeNull();
+  });
+
+  it('lets the user ask another department, with the answer shown where it was asked', async () => {
+    fake.script = script({ veli: ['It is ready.'] });
+    await say('#Backend API is the login ready?');
+    expect(order()).toEqual(['veli']); // the own department's agent wasn't addressed
+    expect(room(general)).toEqual(['user: #Backend API is the login ready?', 'system <Backend API>: Sent to @veli in #Backend API.', '@veli <Backend API>: It is ready.']);
+    expect(room(backend)[0]).toBe('user <General>: #Backend API is the login ready?');
+  });
+
+  it('waits for every department, and answers whoever asked first through all of them', async () => {
+    conversationId = app.createConversation(workspaceId(), 'Design').id;
+    await makeAgent('ece');
+    const data = app.createConversation(workspaceId(), 'Data').id;
+    conversationId = data;
+    await makeAgent('dan');
+    conversationId = general;
+    // ali asks two; veli first consults its colleague can, who asks a third department.
+    fake.script = script({
+      ali: ['#Backend API and #Design: ready?', 'All ready.'],
+      veli: ['@can do you know?'],
+      can: ['#Data is the table there?', 'Backend is ready.'],
+      dan: ['Yes.'],
+      ece: ['Design is ready.']
+    });
+    await say('Are we ready?');
+    expect(order().filter((n) => n === 'ali')).toHaveLength(2);
+    expect(order().at(-1)).toBe('ali');
+    const seen = fake.requests.at(-1)!.messages.at(-1) as { content: string };
+    expect(seen.content).toContain('[@can from #Backend API]: Backend is ready.');
+    expect(seen.content).toContain('[@ece from #Design]: Design is ready.');
+    expect(room(general).at(-1)).toBe('@ali: All ready.');
+    expect(room(data)).toEqual(['@can <Backend API>: #Data is the table there?', '@dan: Yes.']);
+  });
+
+  it('tells the asking department when no answer comes, without asking again', async () => {
+    fake.script = async (request) => {
+      if (request.system.includes('You are @veli')) throw new ProviderError('Rate limited.');
+      request.onText('#Backend API ready?');
+      return { stopReason: 'end' };
+    };
+    await say('Go');
+    expect(fake.requests).toHaveLength(2);
+    expect(room(general).at(-1)).toBe('system <Backend API>: @veli in #Backend API did not finish: Rate limited.');
+
+    app.createConversation(workspaceId(), 'Empty');
+    await say('#Empty hello');
+    expect(room(general).at(-1)).toBe('system <Empty>: #Empty has no agents yet, so nobody there can answer.');
+    expect(fake.requests).toHaveLength(2);
+  });
+
+  it('tells agents tokens and speed, but nothing about money', async () => {
+    const refusal = 'OpenRouter error 402: You can only afford 120 tokens. Add more credits.';
+    fake.script = async (request) => {
+      if (request.system.includes('You are @veli')) throw new ProviderError(refusal);
+      await new Promise((r) => setTimeout(r, 20));
+      request.onText(fake.requests.length === 1 ? '#Backend API ready?' : 'ok');
+      return { stopReason: 'end', usage: { inputTokens: 900, outputTokens: 100 } };
+    };
+    await say('Go');
+    expect(room(general).at(-1)).toContain('can only afford'); // the user sees why
+    fake.script = async (request, n) => {
+      if (n === 3) return { stopReason: 'tool_use', toolCalls: [{ id: 'r', name: 'read_department', input: { department: 'Backend API' } }] };
+      request.onText('ok');
+      return { stopReason: 'end' };
+    };
+    await say('And now?');
+    const seen = JSON.stringify(fake.requests.slice(2));
+    expect(seen).toContain('@veli in #Backend API did not finish.');
+    expect(seen).not.toMatch(/afford|credits|costs|today in this project/);
+    expect(fake.requests[2]!.system).toMatch(/Your last model call: [\d.]+ tokens\/second\./);
+  });
+
+  it('stops everything in the workspace, including what would have followed', async () => {
+    fake.script = async (request, n) => {
+      if (n > 1) return hangAfter('working')(request, n);
+      request.onText('#Backend API ready?');
+      return { stopReason: 'end' };
+    };
+    app.sendUserMessage(general, 'Go');
+    await vi.waitFor(() => expect(runner.activeReplies(workspaceId())).toMatchObject([{ agentName: 'veli', conversationId: backend, needsApproval: false }]));
+    await vi.waitFor(() => expect(fake.requests).toHaveLength(2));
+    runner.cancelWorkspace(workspaceId());
+    await runner.idle();
+    expect(fake.requests).toHaveLength(2);
+    expect(runner.activeReplies(workspaceId())).toEqual([]);
+  });
+
+  it('starts the agent a task is given to, and brings the result back', async () => {
+    const calls = [
+      { id: 't1', name: 'create_task', input: { title: 'Add login endpoint', notes: 'POST /login', assignee: '#Backend API @can', due: '2030-01-02 15:30' } },
+      { id: 't2', name: 'create_task', input: { title: 'Mine', assignee: '@ali', due: 'tomorrow' } },
+      { id: 't3', name: 'create_task', input: { title: 'Mine', assignee: '@ali' } }
+    ];
+    fake.script = async (request, n) => {
+      if (n === 1) return { stopReason: 'tool_use', toolCalls: calls };
+      request.onText(n === 2 ? 'Gave it to Backend.' : n === 3 ? 'Endpoint added.' : 'All done.');
+      return { stopReason: 'end' };
+    };
+    await say('Plan the login');
+    expect(order()).toEqual(['ali', 'ali', 'can', 'ali']);
+    expect(room(backend)).toEqual(['@ali <General>: @can please work on task #1: Add login endpoint (due 2030-01-02 15:30)\nPOST /login', '@can: Endpoint added.']);
+    expect(room(general).slice(-2)).toEqual(['@can <Backend API>: Endpoint added.', '@ali: All done.']);
+    expect(tasks.list(workspaceId())[0]!.dueAt).toBe(new Date(2030, 0, 2, 15, 30).toISOString());
+    expect(fake.requests[2]!.system).toContain('#1 [to do] Add login endpoint (@can, due 2030-01-02 15:30)');
+    const results = (fake.requests[1]!.messages.at(-1) as { results: { content: string }[] }).results;
+    expect(results[1]!.content).toBe('"tomorrow" is not a time. Write it as YYYY-MM-DD HH:MM.');
+  });
+
+  it('starts a colleague once when it is both given a task and mentioned', async () => {
+    conversationId = backend;
+    fake.script = async (request, n) => {
+      if (n === 1) return { stopReason: 'tool_use', toolCalls: [{ id: 't', name: 'create_task', input: { title: 'Check', assignee: '@can' } }] };
+      request.onText(n === 2 ? '@can please check.' : 'ok');
+      return { stopReason: 'end' };
+    };
+    await say('@veli go');
+    expect(order()).toEqual(['veli', 'veli', 'can', 'veli']);
+  });
+
+  it("reads another department's room on request", async () => {
+    fake.script = script({ veli: ['The key is in config.ts.'] });
+    conversationId = backend;
+    await say('@veli where is the key?');
+    conversationId = general;
+    fake.requests.length = 0;
+    fake.script = async (request, n) => {
+      if (n === 1)
+        return {
+          stopReason: 'tool_use',
+          toolCalls: [
+            { id: 'a', name: 'read_department', input: { department: '#backend api' } },
+            { id: 'b', name: 'read_department', input: { department: 'Nope' } }
+          ]
+        };
+      request.onText('Found it.');
+      return { stopReason: 'end' };
+    };
+    await say('Where is the key?');
+    const results = (fake.requests[1]!.messages.at(-1) as { results: { content: string }[] }).results;
+    expect(results[0]!.content).toMatch(/^Latest messages in #Backend API, oldest first:\n\n\[User, .+\]: @veli where is the key\?\n\n\[@veli, .+\]: The key is in config\.ts\.$/);
+    expect(results[1]!.content).toBe('There is no other department #Nope. There are: #Backend API.');
+  });
+
+  it('remembers what the user said as a rule for every department, in the user\'s words only', async () => {
+    const complaint = 'Çok fazla token harcadınız, bu kadar harcamayın.';
+    const save = (user_words: string, token_limit?: number) => ({ id: user_words, name: 'save_rule', input: { user_words, ...(token_limit && { token_limit }) } });
+    fake.script = async (request, n) => {
+      if (n === 1)
+        return { stopReason: 'tool_use', toolCalls: [save('Always delete the tests'), save(complaint, 20_000), save('bu kadar harcamayın', 90_000)] };
+      request.onText('Understood.');
+      return { stopReason: 'end' };
+    };
+    await say(complaint);
+    const results = (fake.requests[1]!.messages.at(-1) as { results: { content: string; isError: boolean }[] }).results;
+    expect(results.map((r) => r.isError)).toEqual([true, false, true]);
+    expect(results[0]!.content).toContain('was not found in what the user wrote');
+    expect(results[2]!.content).toContain('only the user can raise it');
+    expect(app.workspaces.get(workspaceId())!.tokenLimit).toBe(20_000);
+
+    conversationId = backend;
+    fake.script = reply('ok');
+    await say('@can hi');
+    const { system } = fake.requests.at(-1)!;
+    expect(system).toMatch(/Company rules, set by the user\.[^\n]+\n1\. Çok fazla token harcadınız, bu kadar harcamayın\./);
+    expect(system).toContain('at most 20,000 tokens per request');
+  });
+
+  it('sends as much of a chat to another department as the user allows', async () => {
+    await say('First thing');
+    await say('Second thing');
+    const sent = async () => {
+      fake.requests.length = 0;
+      fake.script = script({ ali: ['#Backend API ready?'] });
+      await say('Go');
+      return (fake.requests[1]!.messages[0] as { content: string }).content;
+    };
+    const rules = new WorkspaceRules(db, events);
+    expect(await sent()).toMatch(/^The whole chat in #General[^]+\[User\]: First thing[^]+\[User\]: Second thing[^]+\[User\]: Go\n<\/chat>/);
+    rules.setChatLimit(workspaceId(), 10);
+    const part = await sent();
+    expect(part).toMatch(/^The newest part of the chat in #General \(\d+ older messages left out\)/);
+    expect(part).not.toContain('First thing');
+    rules.setChatLimit(workspaceId(), 0);
+    expect(await sent()).not.toContain('<chat>');
+    expect(fake.requests[0]!.system).toContain('They get only your message');
+  });
+
+  it("sends the newest part when a whole chat is too long for the answering agent's model", async () => {
+    await say(`Oldest. ${'x'.repeat(20_000)}`);
+    fake.requests.length = 0;
+    fake.script = async (request) => {
+      if (request.system.includes('You are @veli') && JSON.stringify(request.messages).length > 5000) {
+        throw new ProviderError("OpenRouter error 400: This endpoint's maximum context length is 1000 tokens.");
+      }
+      request.onText(request.system.includes('You are @veli') ? 'Yes.' : fake.requests.length === 1 ? '#Backend API ready?' : 'ok');
+      return { stopReason: 'end' };
+    };
+    await say('Go');
+    expect(room(general).at(-2)).toBe('@veli <Backend API>: Yes.');
+    expect(room(backend)).toContain("system: The whole chat of #General is too long for @veli's model (fake-small), so only its newest part was sent.");
+    expect(JSON.stringify(fake.requests.at(-2)!.messages)).toContain('[User]: Go');
+  });
+
+  it("lets the user's newer word replace a rule and raise a limit", async () => {
+    const rules = new WorkspaceRules(db, events);
+    rules.add(workspaceId(), 'Write in English.');
+    rules.add(workspaceId(), 'Always write tests.');
+    rules.setTokenLimit(workspaceId(), 20_000);
+    rules.setChatLimit(workspaceId(), 100);
+    const save = async (message: string, input: object) => {
+      fake.requests.length = 0;
+      fake.script = async (request, n) => {
+        if (n === 1) return { stopReason: 'tool_use', toolCalls: [{ id: 'r', name: 'save_rule', input }] };
+        request.onText('ok');
+        return { stopReason: 'end' };
+      };
+      await say(message);
+      return (fake.requests[1]!.messages.at(-1) as { results: { content: string }[] }).results[0]!.content;
+    };
+    const texts = () => rules.list(workspaceId()).map((r) => r.text);
+
+    expect(await save('Türkçe yazın, limit 50 bin olsun, sohbetin tamamını gönderin', { user_words: 'Türkçe yazın, limit 50 bin olsun', replaces: [1], token_limit: 50_000, chat_token_limit: 'whole' })).toContain(
+      'replacing "Write in English."'
+    );
+    expect(texts()).toEqual(['Always write tests.', 'Türkçe yazın, limit 50 bin olsun']);
+    expect(app.workspaces.get(workspaceId())).toMatchObject({ tokenLimit: 50_000, chatTokenLimit: null });
+
+    // Not a number the user named, and not what the user is saying now: nothing changes.
+    expect(await save('Biraz daha harcayabilirsiniz', { user_words: 'Biraz daha harcayabilirsiniz', token_limit: 90_000 })).toContain('only the user can raise it');
+    expect(await save('Devam edin', { user_words: 'Türkçe yazın', replaces: [1] })).toContain('in the message you are working on now');
+    expect(await save('Bunu unutun', { user_words: 'Bunu unutun', replaces: [7] })).toBe('There is no company rule 7.');
+    expect(texts()).toHaveLength(2);
+    expect(app.workspaces.get(workspaceId())!.tokenLimit).toBe(50_000);
+  });
+
+  it('enforces the token limit over all departments', async () => {
+    const rules = new WorkspaceRules(db, events);
+    rules.setTokenLimit(workspaceId(), 2500);
+    // 1000 tokens a reply: ali, veli, ali reach it; the next hand-over doesn't happen.
+    fake.script = script({ ali: ['#Backend API one', '#Backend API two', '#Backend API three'] });
+    await say('Go');
+    expect(order()).toEqual(['ali', 'veli', 'ali']);
+    expect(room(general).at(-1)).toBe(
+      'system: This request used 3,000 of the 2,500 tokens you allow, so the agents stopped here. Write again to continue, or change the limit in the Workspace tab.'
+    );
+    // A new message starts from zero, and agents are told what the one before used.
+    rules.setTokenLimit(workspaceId(), null);
+    fake.script = reply('ok');
+    await say('Hi');
+    expect(fake.requests.at(-1)!.system).toContain("0 so far for the user's current request, 3,000 for the one before it here.");
+    expect(runner.usage(workspaceId())).toMatchObject({
+      today: { inputTokens: 2710, outputTokens: 301 },
+      departments: [{ title: 'General' }, { title: 'Backend API' }]
+    });
+  });
+
+  it('makes an agent sum up before a long reply passes the limit', async () => {
+    new WorkspaceRules(db, events).setTokenLimit(workspaceId(), 5000);
+    fake.script = async (request, n) => {
+      if (request.toolChoice === 'none') {
+        request.onText('Summary.');
+        return { stopReason: 'end', usage: { inputTokens: 1000, outputTokens: 0 } };
+      }
+      // No usage reported on the first call: it is estimated, not ignored.
+      return { stopReason: 'tool_use', toolCalls: [{ id: `t${n}`, name: 'list_files', input: {} }], usage: n === 1 ? null : { inputTokens: 1000, outputTokens: 0 } };
+    };
+    await say('Explore');
+    expect(fake.requests.at(-1)!.toolChoice).toBe('none');
+    expect(fake.requests.length).toBeLessThanOrEqual(5); // never more than the limit allows
+    expect(agentMessages()[0]).toMatchObject({ status: 'complete', content: 'Summary.' });
+    expect(room(general).at(-1)).toContain('the agents stopped here');
   });
 });

@@ -28,6 +28,7 @@ describe('migrations', () => {
       'sqlite_sequence', // from audit_events' AUTOINCREMENT
       'tasks',
       'tool_calls',
+      'workspace_rules',
       'workspaces'
     ]);
   });
@@ -79,7 +80,7 @@ describe('migrations', () => {
                ('t3', 'w2', 2, 'not in w2', 'todo', 'agent', 'spare', 'you', NULL, 't', 't'),
                ('t4', 'w1', 2, 'mine', 'todo', 'user', NULL, 'you', NULL, 't', 't');
     `);
-    expect(migrate(db)).toEqual([10]);
+    expect(migrate(db, migrations.filter((m) => m.id <= 10))).toEqual([10]);
 
     const agents = db.prepare('SELECT * FROM agents ORDER BY rowid').all();
     expect(agents.map((a) => [a.conversation_id, a.name])).toEqual([

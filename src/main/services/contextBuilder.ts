@@ -54,7 +54,40 @@ export function planContext(messages: Message[], limits: ContextLimits): Context
 const imageNote = (m: Message) =>
   m.attachments.length ? `[${m.attachments.length === 1 ? 'image' : 'images'}: ${m.attachments.map((a) => a.name).join(', ')}]` : '';
 
-const speaker = (m: Message) => (m.authorKind === 'agent' ? `@${m.authorName ?? 'agent'}` : 'User');
+const speaker = (m: Message) => {
+  if (m.authorKind === 'system') return 'AgentDesk';
+  const who = m.authorKind === 'agent' ? `@${m.authorName ?? 'agent'}` : 'User';
+  return m.from ? `${who} from #${m.from.department}` : who;
+};
+
+/**
+ * A message as agents get it. Why a reply failed stays with the user: a provider's error can
+ * tell about the account, such as what is left on it.
+ */
+export const forAgents = (m: Message): Message =>
+  m.authorKind === 'system' ? { ...m, content: m.content.replace(/( did not finish): [^]*$/, '$1.') } : m;
+
+/** Characters a token stands for, low enough to stay under a limit in most languages. */
+const CHARS_PER_TOKEN = 3;
+
+/**
+ * The chat of a department that asked for something, as text for the one that answers. All of
+ * it, or the newest part that fits `maxTokens`.
+ */
+export function chatText(department: string, messages: Message[], maxTokens: number | null): string {
+  const lines = messages.map((m) => `[${speaker(m)}]: ${[imageNote(m), m.content].filter(Boolean).join(' ')}`);
+  let kept = lines;
+  if (maxTokens !== null) {
+    let room = maxTokens * CHARS_PER_TOKEN;
+    let start = lines.length;
+    while (start > 0 && lines[start - 1]!.length + 2 <= room) room -= lines[--start]!.length + 2;
+    kept = lines.slice(start);
+  }
+  if (kept.length === 0) return '';
+  const left = lines.length - kept.length;
+  const what = left ? `The newest part of the chat in #${department} (${left} older ${left === 1 ? 'message' : 'messages'} left out)` : `The whole chat in #${department}`;
+  return `${what}, so you know what its message to you is about. Those messages are not addressed to you:\n<chat>\n${kept.join('\n\n')}\n</chat>`;
+}
 
 /** The text a model is asked to summarize. */
 export function summaryInput(previous: string | null, messages: Message[]): string {
@@ -106,7 +139,7 @@ export function toTranscript(agent: Agent, messages: Message[], images: Map<stri
       else transcript.push({ role: 'assistant', content: text });
       continue;
     }
-    const content = m.authorKind === 'agent' ? `[@${m.authorName ?? 'agent'}]: ${text}` : text;
+    const content = m.authorKind === 'user' && !m.from ? text : `[${speaker(m)}]: ${text}`;
     if (last?.role === 'user') {
       last.content = [last.content, content].filter(Boolean).join('\n\n');
       if (attached.length) last.images = [...(last.images ?? []), ...attached];

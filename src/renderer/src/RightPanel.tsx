@@ -4,6 +4,7 @@ import { ActivityLog } from './ActivityLog';
 import { ChangesPanel } from './ChangesPanel';
 import { errorText, useChangeSets, useCommandRules, useTasks } from './data';
 import { WorkspaceProviders } from './ProvidersSettings';
+import { CompanyRules, TokenUse } from './CompanyRules';
 import { TasksPanel } from './TasksPanel';
 
 export type PanelTab = 'workspace' | 'changes' | 'tasks' | 'activity';
@@ -108,6 +109,10 @@ function WorkspaceDetails({ workspace }: { workspace: Workspace }) {
       </div>
 
       <WorkspaceProviders workspace={workspace} />
+
+      <CompanyRules workspace={workspace} />
+
+      <TokenUse workspace={workspace} />
 
       <fieldset>
         <legend className="field-label">Agent changes</legend>

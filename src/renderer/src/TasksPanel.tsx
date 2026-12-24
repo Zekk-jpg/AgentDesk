@@ -14,6 +14,14 @@ const assigneeValue = (task: Task) => (!task.assignee ? '' : task.assignee.kind 
 const toAssignee = (value: string): TaskAssigneeInput =>
   value === '' ? null : value === 'user' ? { kind: 'user' } : { kind: 'agent', agentId: value };
 
+/** ISO time ↔ the local "YYYY-MM-DDTHH:MM" a datetime-local input uses. */
+const toInput = (iso: string | null) => {
+  if (!iso) return '';
+  const date = new Date(iso);
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+};
+const fromInput = (value: string) => (value ? new Date(value).toISOString() : null);
+
 export function TasksPanel({
   workspace,
   conversationId,
@@ -121,12 +129,14 @@ function TaskItem({
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState(task.title);
   const [notes, setNotes] = useState(task.notes);
+  const [due, setDue] = useState(toInput(task.dueAt));
+  const overdue = task.dueAt !== null && task.status !== 'done' && Date.parse(task.dueAt) < Date.now();
   const update = (changes: Parameters<typeof window.agentDesk.tasks.update>[1]) =>
     act(() => window.agentDesk.tasks.update(task.id, changes));
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
-    if (await update({ title, notes })) setEditing(false);
+    if (await update({ title, notes, dueAt: fromInput(due) })) setEditing(false);
   };
 
   const remove = () => {
@@ -147,6 +157,10 @@ function TaskItem({
       <form className="task task-edit" onSubmit={save}>
         <input value={title} onChange={(e) => setTitle(e.target.value)} aria-label="Title" autoFocus />
         <textarea rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Notes" aria-label="Notes" />
+        <label className="small">
+          Due
+          <input type="datetime-local" value={due} onChange={(e) => setDue(e.target.value)} />
+        </label>
         <div className="form-actions">
           <button type="submit" className="small-btn" disabled={!title.trim()}>
             Save
@@ -157,6 +171,7 @@ function TaskItem({
             onClick={() => {
               setTitle(task.title);
               setNotes(task.notes);
+              setDue(toInput(task.dueAt));
               setEditing(false);
             }}
           >
@@ -207,7 +222,10 @@ function TaskItem({
           </button>
         )}
         <span className="task-actions">
-          <button className="icon-btn small" onClick={() => setEditing(true)} aria-label={`Edit task #${task.number}`} title="Edit">
+          <button className="icon-btn small" onClick={() => {
+              setDue(toInput(task.dueAt));
+              setEditing(true);
+            }} aria-label={`Edit task #${task.number}`} title="Edit">
             ✎
           </button>
           <button className="icon-btn small" onClick={remove} aria-label={`Delete task #${task.number}`} title="Delete">
@@ -217,6 +235,12 @@ function TaskItem({
       </div>
       <p className="muted small task-by">
         by {task.createdBy}
+        {task.dueAt && (
+          <span className={overdue ? 'error' : undefined}>
+            {' '}
+            · {overdue ? 'overdue since' : 'due'} {new Date(task.dueAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}
+          </span>
+        )}
       </p>
     </article>
   );

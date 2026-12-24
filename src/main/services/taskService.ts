@@ -1,9 +1,11 @@
-import type { Task, TaskStatus } from '../../shared/domain';
+import type { Agent, Task, TaskStatus } from '../../shared/domain';
 import type { Db } from '../db/sqlite';
 import { AgentRepository } from '../repositories/agentRepository';
 import { ConversationRepository } from '../repositories/conversationRepository';
 import { TaskRepository, type AssigneeRef } from '../repositories/taskRepository';
 import { WorkspaceRepository } from '../repositories/workspaceRepository';
+import { sameTitle } from './addresses';
+import { parseLocal } from './clock';
 import { UserError } from './errors';
 import type { EventSink } from './events';
 
@@ -16,6 +18,8 @@ export interface TaskInput {
   notes?: string;
   status?: TaskStatus;
   assignee?: AssigneeRef;
+  /** When it should be finished (ISO-8601), or null. */
+  dueAt?: string | null;
 }
 
 /**
@@ -27,8 +31,9 @@ export interface AgentTaskAccess {
   /** The conversation the agent works in. */
   conversationId: string;
   list(filter: 'open' | 'all' | TaskStatus): Task[];
-  create(input: { title: string; notes?: string; assignee?: string }): Task;
-  update(number: number, changes: { title?: string; notes?: string; status?: TaskStatus; assignee?: string }): Task;
+  /** `due` is local time, "YYYY-MM-DD HH:MM"; "" for none. */
+  create(input: { title: string; notes?: string; assignee?: string; due?: string }): Task;
+  update(number: number, changes: { title?: string; notes?: string; status?: TaskStatus; assignee?: string; due?: string }): Task;
 }
 
 /** The workspace task board, shared by the person and the agents. */
@@ -61,7 +66,8 @@ export class TaskService {
       status: this.status(input.status ?? 'todo'),
       assignee: this.assignee(workspaceId, input.assignee ?? null),
       createdBy: author.createdBy,
-      conversationId: author.conversationId ?? null
+      conversationId: author.conversationId ?? null,
+      dueAt: this.dueAt(input.dueAt ?? null)
     });
     this.changed(workspaceId);
     return task;
@@ -74,7 +80,8 @@ export class TaskService {
       ...(changes.title !== undefined && { title: this.title(changes.title) }),
       ...(changes.notes !== undefined && { notes: this.notes(changes.notes) }),
       ...(changes.status !== undefined && { status: this.status(changes.status) }),
-      ...(changes.assignee !== undefined && { assignee: this.assignee(existing.workspaceId, changes.assignee) })
+      ...(changes.assignee !== undefined && { assignee: this.assignee(existing.workspaceId, changes.assignee) }),
+      ...(changes.dueAt !== undefined && { dueAt: this.dueAt(changes.dueAt) })
     });
     this.changed(existing.workspaceId);
     return task;
@@ -92,12 +99,32 @@ export class TaskService {
     return this.tasks.list(workspaceId).filter((t) => t.status !== 'done');
   }
 
-  /** The board as one agent in one conversation sees it. */
-  forAgent(workspaceId: string, conversationId: string, agentName: string): AgentTaskAccess {
+  /**
+   * The board as one agent in one conversation sees it. `onAssigned` hears of each task it
+   * gives to another agent.
+   */
+  forAgent(
+    workspaceId: string,
+    conversationId: string,
+    agent: Pick<Agent, 'id' | 'name'>,
+    onAssigned: (task: Task) => void = () => {}
+  ): AgentTaskAccess {
+    const agentOf = (task: Task) => (task.assignee?.kind === 'agent' ? task.assignee.agentId : null);
+    const announce = (task: Task, before: string | null) => {
+      const now = agentOf(task);
+      if (now && now !== agent.id && now !== before && task.status !== 'done') onAssigned(task);
+      return task;
+    };
     const byNumber = (number: number) => {
       const task = this.tasks.byNumber(workspaceId, number);
       if (!task) throw new UserError(`There is no task #${number}. Use list_tasks to see the tasks.`);
       return task;
+    };
+    const due = (value: string | undefined) => {
+      if (!value?.trim() || value.trim().toLowerCase() === 'none') return null;
+      const date = parseLocal(value);
+      if (!date) throw new UserError(`"${value}" is not a time. Write it as YYYY-MM-DD HH:MM.`);
+      return date.toISOString();
     };
     const assigneeByName = (name: string | undefined) => this.assigneeByName(workspaceId, conversationId, name);
     return {
@@ -107,26 +134,42 @@ export class TaskService {
           .list(workspaceId)
           .filter((t) => filter === 'all' || (filter === 'open' ? t.status !== 'done' : t.status === filter)),
       create: (input) =>
-        this.create(
-          workspaceId,
-          { title: input.title, notes: input.notes, assignee: assigneeByName(input.assignee) },
-          { createdBy: `@${agentName}`, conversationId }
+        announce(
+          this.create(
+            workspaceId,
+            { title: input.title, notes: input.notes, assignee: assigneeByName(input.assignee), dueAt: due(input.due) },
+            { createdBy: `@${agent.name}`, conversationId }
+          ),
+          null
         ),
-      update: (number, changes) =>
-        this.update(byNumber(number).id, {
+      update: (number, changes) => {
+        const before = byNumber(number);
+        const task = this.update(before.id, {
           ...(changes.title !== undefined && { title: changes.title }),
           ...(changes.notes !== undefined && { notes: changes.notes }),
           ...(changes.status !== undefined && { status: changes.status }),
-          ...(changes.assignee !== undefined && { assignee: assigneeByName(changes.assignee) })
-        })
+          ...(changes.assignee !== undefined && { assignee: assigneeByName(changes.assignee) }),
+          ...(changes.due !== undefined && { dueAt: due(changes.due) })
+        });
+        return announce(task, agentOf(before));
+      }
     };
   }
 
   /**
    * "@coder" / "coder" → that agent of the conversation, or else of the workspace if only one
-   * has the name; "user" → the person; "" / "none" → nobody.
+   * has the name; "#Backend @coder" → that department's agent; "user" → the person; "" / "none" → nobody.
    */
   private assigneeByName(workspaceId: string, conversationId: string, name: string | undefined): AssigneeRef {
+    const inDepartment = /^#(.+?)\s*@([A-Za-z][A-Za-z0-9_-]*)$/.exec((name ?? '').trim());
+    if (inDepartment) {
+      const [, title, agentName] = inDepartment;
+      const department = this.conversations.listByWorkspace(workspaceId).find((c) => sameTitle(c.title, title!));
+      if (!department) throw new UserError(`There is no department #${title}.`);
+      const agent = this.agents.findByName(department.id, agentName!);
+      if (!agent) throw new UserError(`There is no agent named @${agentName} in #${department.title}.`);
+      return { kind: 'agent', agentId: agent.id };
+    }
     const value = (name ?? '').trim().replace(/^@/, '');
     if (!value || value.toLowerCase() === 'none') return null;
     if (['user', 'human', 'person'].includes(value.toLowerCase())) return { kind: 'user' };
@@ -134,7 +177,7 @@ export class TaskService {
     const named = everyone.filter((a) => a.name.toLowerCase() === value.toLowerCase());
     const agent = named.find((a) => a.conversationId === conversationId) ?? (named.length === 1 ? named[0] : undefined);
     if (!agent && named.length > 1) {
-      throw new UserError(`Several departments have an agent named @${value}, but not this one. Leave the task unassigned and say in its notes who it is for.`);
+      throw new UserError(`Several departments have an agent named @${value}, but not this one. Name the department too: "#Department @${value}".`);
     }
     if (!agent) {
       const names = [...new Set(everyone.map((a) => `@${a.name}`))];
@@ -162,6 +205,13 @@ export class TaskService {
   private notes(value: string): string {
     if (value.length > MAX_NOTES) throw new UserError(`The notes are too long (max ${MAX_NOTES} characters).`);
     return value.trim();
+  }
+
+  private dueAt(value: string | null): string | null {
+    if (value === null) return null;
+    const time = Date.parse(value);
+    if (Number.isNaN(time)) throw new UserError('That is not a valid date and time.');
+    return new Date(time).toISOString();
   }
 
   private status(value: TaskStatus): TaskStatus {

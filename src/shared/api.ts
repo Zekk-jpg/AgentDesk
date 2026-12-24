@@ -6,6 +6,7 @@
  * This file must stay free of runtime dependencies: the sandboxed preload bundles it.
  */
 import type {
+  ActiveReply,
   Agent,
   AppEvent,
   ApplyResult,
@@ -32,7 +33,9 @@ import type {
   UpdateStatus,
   ToolAccess,
   ToolStep,
-  Workspace
+  Workspace,
+  WorkspaceRule,
+  WorkspaceUsage
 } from './domain';
 
 export interface AppInfo {
@@ -100,6 +103,8 @@ export interface TaskInput {
   notes?: string;
   status?: TaskStatus;
   assignee?: TaskAssigneeInput;
+  /** ISO-8601, or null for none. */
+  dueAt?: string | null;
 }
 
 export interface AgentDeskApi {
@@ -130,13 +135,18 @@ export interface AgentDeskApi {
     list(workspaceId: string): Promise<Conversation[]>;
     create(workspaceId: string, title: string): Promise<Conversation>;
     rename(id: string, title: string): Promise<Conversation>;
+    /** Chooses the agent that answers when other departments write to this one; null for its first. */
+    setContact(id: string, agentId: string | null): Promise<Conversation>;
     delete(id: string): Promise<void>;
     /** What agents are given instead of the conversation's older messages, if anything. */
     summary(id: string): Promise<ConversationSummary | null>;
   };
   messages: {
     list(conversationId: string, options?: { limit?: number; beforeId?: string }): Promise<MessagePage>;
-    /** Stores a user message; mentioned agents (or the conversation's only agent) start replying. */
+    /**
+     * Stores a user message; mentioned agents, and the #departments it names, start replying
+     * (with neither, the conversation's only agent).
+     */
     send(conversationId: string, content: string, images?: ImageUpload[]): Promise<Message>;
     /** An attached image's bytes. */
     image(attachmentId: string): Promise<{ mime: ImageMime; data: Uint8Array }>;
@@ -179,8 +189,24 @@ export interface AgentDeskApi {
     cancel(runId: string): Promise<void>;
     /** Stops every reply in a conversation, including those waiting their turn. */
     cancelConversation(conversationId: string): Promise<void>;
+    /** Stops every reply in the workspace, and what would have followed them. */
+    cancelWorkspace(workspaceId: string): Promise<void>;
+    /** Replies being written or waiting for their turn. */
+    active(workspaceId: string): Promise<ActiveReply[]>;
+    /** Tokens the workspace's agents used. */
+    usage(workspaceId: string): Promise<WorkspaceUsage>;
     /** The tool calls a reply made, in order. */
     steps(runId: string): Promise<ToolStep[]>;
+  };
+  /** Standing rules every agent of a workspace gets with every reply. */
+  workspaceRules: {
+    list(workspaceId: string): Promise<WorkspaceRule[]>;
+    add(workspaceId: string, text: string): Promise<WorkspaceRule>;
+    remove(id: string): Promise<void>;
+    /** Tokens one message may lead to, over all agents; null for no limit. Enforced by AgentDesk. */
+    setTokenLimit(workspaceId: string, limit: number | null): Promise<Workspace>;
+    /** Tokens of a chat that go along to another department; null for the whole chat. */
+    setChatLimit(workspaceId: string, limit: number | null): Promise<Workspace>;
   };
   /** Shell commands agents ask to run. Nothing runs until the user approves it here. */
   commands: {
@@ -249,6 +275,7 @@ export const IpcChannel = {
   conversationsList: 'conversations:list',
   conversationsCreate: 'conversations:create',
   conversationsRename: 'conversations:rename',
+  conversationsSetContact: 'conversations:set-contact',
   conversationsDelete: 'conversations:delete',
   messagesList: 'messages:list',
   messagesSend: 'messages:send',
@@ -272,6 +299,14 @@ export const IpcChannel = {
   runsCancel: 'runs:cancel',
   runsSteps: 'runs:steps',
   runsCancelConversation: 'runs:cancel-conversation',
+  runsCancelWorkspace: 'runs:cancel-workspace',
+  runsActive: 'runs:active',
+  runsUsage: 'runs:usage',
+  workspaceRulesList: 'workspace-rules:list',
+  workspaceRulesAdd: 'workspace-rules:add',
+  workspaceRulesRemove: 'workspace-rules:remove',
+  workspaceRulesSetChatLimit: 'workspace-rules:set-chat-limit',
+  workspaceRulesSetTokenLimit: 'workspace-rules:set-token-limit',
   commandsLive: 'commands:live',
   commandsDecide: 'commands:decide',
   auditList: 'audit:list',

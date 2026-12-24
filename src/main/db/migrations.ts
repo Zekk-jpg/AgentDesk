@@ -387,6 +387,37 @@ export const migrations: readonly Migration[] = [
       DROP TABLE run_agents;
       DROP TABLE task_agents;
     `
+  },
+  {
+    id: 11,
+    name: 'departments_working_together',
+    sql: `
+      -- A message that came from another department: where from (its name is kept if it is deleted).
+      ALTER TABLE messages ADD COLUMN from_conversation_id TEXT REFERENCES conversations(id) ON DELETE SET NULL;
+      ALTER TABLE messages ADD COLUMN from_department TEXT;
+      CREATE INDEX idx_messages_from ON messages(from_conversation_id);
+
+      -- Who answers for the department; NULL: its first agent.
+      ALTER TABLE conversations ADD COLUMN contact_agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL;
+
+      ALTER TABLE tasks ADD COLUMN due_at TEXT;
+
+      -- Tokens one message from the user may lead to, over all agents; NULL: no limit.
+      ALTER TABLE workspaces ADD COLUMN token_limit INTEGER CHECK (token_limit > 0);
+
+      -- How much of a department's chat goes along when it writes to another one, in tokens;
+      -- NULL: the whole chat, 0: only the message.
+      ALTER TABLE workspaces ADD COLUMN chat_token_limit INTEGER CHECK (chat_token_limit >= 0);
+
+      -- Standing rules every agent of the workspace is given.
+      CREATE TABLE workspace_rules (
+        id           TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        text         TEXT NOT NULL,
+        created_by   TEXT NOT NULL, -- 'you' or '@agent'
+        created_at   TEXT NOT NULL
+      );
+    `
   }
 ];
 

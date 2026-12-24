@@ -7,6 +7,8 @@ interface WorkspaceRow {
   name: string;
   root_path: string;
   approval_mode: ApprovalMode;
+  token_limit: number | null;
+  chat_token_limit: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -16,6 +18,8 @@ const toWorkspace = (row: WorkspaceRow): Workspace => ({
   name: row.name,
   rootPath: row.root_path,
   approvalMode: row.approval_mode,
+  tokenLimit: row.token_limit,
+  chatTokenLimit: row.chat_token_limit,
   createdAt: row.created_at,
   updatedAt: row.updated_at
 });
@@ -45,6 +49,8 @@ export class WorkspaceRepository {
       name: input.name,
       rootPath: input.rootPath,
       approvalMode: input.approvalMode ?? 'approval',
+      tokenLimit: null,
+      chatTokenLimit: null,
       createdAt: now,
       updatedAt: now
     };
@@ -57,13 +63,13 @@ export class WorkspaceRepository {
     return workspace;
   }
 
-  update(id: string, changes: { name?: string; approvalMode?: ApprovalMode }): Workspace {
+  update(id: string, changes: { name?: string; approvalMode?: ApprovalMode; tokenLimit?: number | null; chatTokenLimit?: number | null }): Workspace {
     const existing = this.get(id);
     if (!existing) throw new Error('Workspace not found');
     const next: Workspace = { ...existing, ...changes, updatedAt: nowIso() };
     runNamed(
       this.db,
-      'UPDATE workspaces SET name = @name, approval_mode = @approvalMode, updated_at = @updatedAt WHERE id = @id',
+      'UPDATE workspaces SET name = @name, approval_mode = @approvalMode, token_limit = @tokenLimit, chat_token_limit = @chatTokenLimit, updated_at = @updatedAt WHERE id = @id',
       next
     );
     return next;

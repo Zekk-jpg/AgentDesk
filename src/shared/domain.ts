@@ -7,6 +7,13 @@ export interface Workspace {
   name: string;
   rootPath: string;
   approvalMode: ApprovalMode;
+  /** Tokens one message from the user may lead to, over all agents; null for no limit. */
+  tokenLimit: number | null;
+  /**
+   * How much of a department's chat goes along when it writes to another one, in tokens; null
+   * for the whole chat, 0 for only the message.
+   */
+  chatTokenLimit: number | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -15,8 +22,38 @@ export interface Conversation {
   id: string;
   workspaceId: string;
   title: string;
+  /** The agent that answers when another department writes to this one; null for its first agent. */
+  contactAgentId: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/** A standing rule given to every agent of a workspace with every reply. */
+export interface WorkspaceRule {
+  id: string;
+  workspaceId: string;
+  text: string;
+  /** "you", or the "@agent" that wrote down what the user said. */
+  createdBy: string;
+  createdAt: string;
+}
+
+/** Tokens used by a workspace's agents. */
+export interface WorkspaceUsage {
+  today: TokenUsage;
+  /** The last 7 days, today included. */
+  week: TokenUsage;
+  /** The last 7 days by department, most first (only those that used any). */
+  departments: { conversationId: string; title: string; usage: TokenUsage }[];
+}
+
+/** A reply that is being written or waits for its turn. */
+export interface ActiveReply {
+  runId: string;
+  conversationId: string;
+  agentName: string;
+  /** Waiting for the user to allow a command. */
+  needsApproval: boolean;
 }
 
 /**
@@ -97,6 +134,8 @@ export interface Message {
   changeSetId: string | null;
   /** Images attached to the message (their bytes are fetched separately). */
   attachments: AttachmentInfo[];
+  /** The other department a message came from (or, for system messages, is about). */
+  from: { conversationId: string | null; department: string } | null;
   createdAt: string;
 }
 
@@ -307,6 +346,8 @@ export interface Task {
   createdBy: string;
   /** Where it was created, if in a conversation. */
   conversationId: string | null;
+  /** When it should be finished. */
+  dueAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -334,6 +375,9 @@ export type AppEvent =
   | { type: 'agents.changed' }
   | { type: 'audit.added'; event: AuditEvent }
   | { type: 'command_rules.changed'; workspaceId: string }
+  | { type: 'workspace_rules.changed'; workspaceId: string }
+  /** A reply started or ended in the workspace. */
+  | { type: 'activity.changed'; workspaceId: string }
   | { type: 'git.changed'; workspaceId: string };
 
 export type GitChange = 'added' | 'modified' | 'deleted' | 'renamed' | 'untracked' | 'conflicted';
