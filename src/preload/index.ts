@@ -64,10 +64,8 @@ const api: AgentDeskApi = {
   },
   workspaceRules: {
     list: (workspaceId) => invoke(IpcChannel.workspaceRulesList, workspaceId),
-    add: (workspaceId, text) => invoke(IpcChannel.workspaceRulesAdd, workspaceId, text),
-    remove: (id) => invoke(IpcChannel.workspaceRulesRemove, id),
-    setTokenLimit: (workspaceId, limit) => invoke(IpcChannel.workspaceRulesSetTokenLimit, workspaceId, limit),
-    setChatLimit: (workspaceId, limit) => invoke(IpcChannel.workspaceRulesSetChatLimit, workspaceId, limit)
+    add: (workspaceId, rule) => invoke(IpcChannel.workspaceRulesAdd, workspaceId, rule),
+    remove: (id) => invoke(IpcChannel.workspaceRulesRemove, id)
   },
   commands: {
     live: (conversationId) => invoke(IpcChannel.commandsLive, conversationId),

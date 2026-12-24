@@ -199,8 +199,8 @@ Each phase ends with something that runs, with tests. Done: phases 1 to 6.
   into that department's chat, marked with where it came from (`messages.from_*`), and its
   contact answers: the agent chosen for it, else its first; `#Department @name` picks another.
   The whole chat of the asking department goes along as text with every request, so the answering
-  agent knows what it is about. The user can cut that to a number of tokens, or to only the
-  message (`workspaces.chat_token_limit`). If a model refuses it as too long, the newest part
+  agent knows what it is about. A rule can cut that to a number of tokens, or to only the
+  message. If a model refuses it as too long, the newest part
   that fits is sent, and the chat says so.
   Names match by the longest title, ignoring case (and the Turkish i's); code doesn't count.
 - The answer is copied back. An agent that asked continues once, when all its answers are in;
@@ -216,17 +216,19 @@ Each phase ends with something that runs, with tests. Done: phases 1 to 6.
   many tokens this request and the one before took, its own speed in tokens per second, and to
   keep messages short (`workplace.ts`). Agents never get prices, balances or the workspace's
   totals, and not why another agent's reply failed (a provider's error can name the balance).
-- Company rules (`workspace_rules`) are given to every agent of the workspace with every reply.
-  The user adds them in the Workspace tab or from a message ("Make this a rule"); an agent saves
-  one with `save_rule` when the user says how to work: the user is the boss, there are no rules
-  but theirs, and whatever they say about the work is one. Only text the user wrote in
-  that chat can be saved, so a file or another agent can't plant a rule; the chat shows it.
-  A newer word can replace older rules, but only one in the message being answered.
-- The token limit per request (`workspaces.token_limit`, off by default) is enforced by
-  AgentDesk over all departments: a reply sums up while there is room for one more call, and
-  nothing more starts. Agents may set or lower it when the user complains about spending; they
-  can raise it only to a number the user names in the message being answered. The last call can still take it slightly over. Usage that a provider
-  doesn't report is estimated.
+- Company rules (`workspace_rules`) are given with every reply to the agents they are for: all
+  departments, or one. Only the user makes them: in the Workspace tab, or with "Make a rule" in
+  the ⋯ menu of a message. A rule made from a message keeps a copy of it, and agents see both, so
+  they know what the user means. What is said in a chat is not a rule (agents used to save rules
+  themselves from what the user said; ordinary decisions about the work ended up as rules).
+- A token limit named in a rule is enforced by AgentDesk (`shared/ruleLimit.ts` reads it from the
+  Turkish or English text; the form shows what it understood before saving). If several rules
+  set the same limit, the latest one that applies in the department counts. Kinds:
+  - per message an agent writes: the text is cut off there. Text of earlier steps goes first,
+    files don't count, and a call that goes on to twice the limit is ended. Tokens are estimated.
+  - per message from the user, over all departments: a reply sums up while there is room for one
+    more call, and nothing more starts. The last call can still take it slightly over.
+  - of a chat that goes along to another department (0: only the message).
 - `read_department` lets an agent read the latest messages of another department of the
   workspace. File changes that aren't applied yet stay visible only in their own department.
 - The sidebar marks departments that are working or wait for approval; "Stop all agents" in the

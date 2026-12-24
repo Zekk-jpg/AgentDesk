@@ -16,17 +16,6 @@ export function parseLocal(text: string): Date | null {
   return valid ? date : null;
 }
 
-/** The amounts named in a text: "50.000", "50,000", "50k", "50 bin", "1.5 million". */
-export function numbersIn(text: string): number[] {
-  const units: Record<string, number> = { k: 1e3, bin: 1e3, thousand: 1e3, m: 1e6, milyon: 1e6, million: 1e6 };
-  const found: number[] = [];
-  for (const [, digits, unit] of text.matchAll(/(\d+(?:[.,\s]\d+)*)\s*(k(?!\p{L})|m(?!\p{L})|bin|thousand|milyon|million)?/giu)) {
-    const factor = unit && units[unit.toLowerCase()];
-    found.push(factor ? Math.round(Number.parseFloat(digits!.replace(',', '.')) * factor) : Number(digits!.replace(/\D/g, '')));
-  }
-  return found;
-}
-
 /** "Thursday, 2026-12-24 18:00 (Europe/Istanbul)" */
 export function describeNow(now: Date): string {
   const day = now.toLocaleDateString('en-US', { weekday: 'long' });

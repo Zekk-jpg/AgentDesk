@@ -7,13 +7,6 @@ export interface Workspace {
   name: string;
   rootPath: string;
   approvalMode: ApprovalMode;
-  /** Tokens one message from the user may lead to, over all agents; null for no limit. */
-  tokenLimit: number | null;
-  /**
-   * How much of a department's chat goes along when it writes to another one, in tokens; null
-   * for the whole chat, 0 for only the message.
-   */
-  chatTokenLimit: number | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -28,11 +21,26 @@ export interface Conversation {
   updatedAt: string;
 }
 
+/**
+ * A number of tokens: per message an agent writes (reply), per message from the user with all
+ * it leads to (request), or of a chat that goes along to another department (chat).
+ */
+export interface RuleLimit {
+  kind: 'reply' | 'request' | 'chat';
+  tokens: number;
+}
+
 /** A standing rule given to every agent of a workspace with every reply. */
 export interface WorkspaceRule {
   id: string;
   workspaceId: string;
   text: string;
+  /** Only for this department; null for all of them. */
+  conversationId: string | null;
+  /** A copy of the message the rule was written about; the author is "you" or "@agent". */
+  about: { messageId: string; author: string; text: string } | null;
+  /** The token limit the rule names, enforced by AgentDesk. */
+  limit: RuleLimit | null;
   /** "you", or the "@agent" that wrote down what the user said. */
   createdBy: string;
   createdAt: string;

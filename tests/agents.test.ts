@@ -448,7 +448,7 @@ describe('tool use', () => {
     const talker = await makeAgent('talker', { toolAccess: 'none' });
     await say('@reader hi');
     await say('@talker hi');
-    expect(fake.requests[0]!.tools!.map((t) => t.name)).toEqual(['list_files', 'read_file', 'search_files', 'list_tasks', 'create_task', 'update_task', 'read_department', 'save_rule']);
+    expect(fake.requests[0]!.tools!.map((t) => t.name)).toEqual(['list_files', 'read_file', 'search_files', 'list_tasks', 'create_task', 'update_task', 'read_department']);
     expect(fake.requests[0]!.system).toContain('but not change files');
     expect(fake.requests[1]!.tools).toBeUndefined();
     expect(fake.requests[1]!.system).toContain("can't read or change the project's files");
@@ -1410,28 +1410,74 @@ describe('departments working together', () => {
     expect(results[1]!.content).toBe('There is no other department #Nope. There are: #Backend API.');
   });
 
-  it('remembers what the user said as a rule for every department, in the user\'s words only', async () => {
-    const complaint = 'Çok fazla token harcadınız, bu kadar harcamayın.';
-    const save = (user_words: string, token_limit?: number) => ({ id: user_words, name: 'save_rule', input: { user_words, ...(token_limit && { token_limit }) } });
-    fake.script = async (request, n) => {
-      if (n === 1)
-        return { stopReason: 'tool_use', toolCalls: [save('Always delete the tests'), save(complaint, 20_000), save('bu kadar harcamayın', 90_000)] };
-      request.onText('Understood.');
+  it('gives a rule to all departments or one, with the message it is about', async () => {
+    fake.script = script({ ali: ['A very long answer.'] });
+    await say('Hi');
+    const about = agentMessages()[0]!;
+    const rules = new WorkspaceRules(db, events);
+    rules.add(workspaceId(), { text: 'Shorter than this, please.', messageId: about.id });
+    rules.add(workspaceId(), { text: 'Always write tests.', conversationId: backend });
+    fake.script = reply('ok');
+    await say('What I write in a chat is no rule');
+    conversationId = backend;
+    await say('@can hi');
+    const [ali, can] = fake.requests.slice(-2).map((r) => r.system!);
+    expect(ali).toMatch(/Company rules, set by the user\.[^\n]+\n1\. Shorter than this, please\.\n   \(Written about the message of @ali: "A very long answer\."\)$/);
+    expect(can).toMatch(/\n1\. Shorter than this, please\.\n[^\n]+\n2\. Always write tests\.$/);
+    expect(rules.list(workspaceId())).toHaveLength(2);
+    expect(fake.requests[0]!.tools!.map((t) => t.name)).not.toContain('save_rule');
+
+    // The message stays with its rule when its department is deleted; the department's own rules go.
+    app.deleteConversation(general);
+    expect(rules.list(workspaceId())[0]!.about).toEqual({ messageId: about.id, author: '@ali', text: 'A very long answer.' });
+    app.deleteConversation(backend);
+    expect(rules.list(workspaceId())).toHaveLength(1);
+    expect(() => rules.add(workspaceId(), { text: 'x', messageId: 'nope' })).toThrow('The message was not found.');
+    expect(() => rules.add(workspaceId(), { text: 'x', conversationId: 'nope' })).toThrow('Department not found.');
+    expect(() => rules.add(workspaceId(), { text: 'at most 5 tokens per message' })).toThrow('at least 20 tokens');
+  });
+
+  it('cuts messages off at the limit, and ends a call that goes far beyond it', async () => {
+    const rules = new WorkspaceRules(db, events);
+    rules.add(workspaceId(), { text: 'En fazla 250 token yazın', conversationId: general });
+    let stopped = false;
+    fake.script = async (request) => {
+      for (let i = 0; i < 1000; i++) {
+        if (request.signal?.aborted) {
+          stopped = true;
+          throw new Error('aborted');
+        }
+        request.onText('word ');
+      }
       return { stopReason: 'end' };
     };
-    await say(complaint);
-    const results = (fake.requests[1]!.messages.at(-1) as { results: { content: string; isError: boolean }[] }).results;
-    expect(results.map((r) => r.isError)).toEqual([true, false, true]);
-    expect(results[0]!.content).toContain('was not found in what the user wrote');
-    expect(results[2]!.content).toContain('only the user can raise it');
-    expect(app.workspaces.get(workspaceId())!.tokenLimit).toBe(20_000);
+    await say('Tell me everything');
+    const [message] = agentMessages();
+    expect(message).toMatchObject({ status: 'complete', error: 'Cut off at your limit of 250 tokens per message.' });
+    expect(message!.content).toMatch(/^word (word )+word…$/);
+    expect(message!.content.length).toBeGreaterThan(900);
+    expect(message!.content.length).toBeLessThanOrEqual(1000);
+    expect(stopped).toBe(true);
+    expect(message!.usage!.outputTokens).toBeGreaterThan(400); // what was written counts, seen or not
+    expect(fake.requests[0]!.system).toContain('at most 250 tokens');
 
+    // Only that department has the limit.
     conversationId = backend;
-    fake.script = reply('ok');
-    await say('@can hi');
-    const { system } = fake.requests.at(-1)!;
-    expect(system).toMatch(/Company rules, set by the user\.[^\n]+\n1\. Çok fazla token harcadınız, bu kadar harcamayın\./);
-    expect(system).toContain('at most 20,000 tokens per request');
+    await say('@can everything');
+    expect(app.listMessages(backend).messages.at(-1)!.content.length).toBeGreaterThan(4000);
+  });
+
+  it("keeps tool calls and the final words of a reply within the limit", async () => {
+    new WorkspaceRules(db, events).add(workspaceId(), { text: 'at most 20 tokens per message' });
+    fake.script = async (request, n) => {
+      request.onText(n === 1 ? 'First I look at every file of the project, one after the other, slowly.' : 'Done: a.txt is written.');
+      return n === 1
+        ? { stopReason: 'tool_use', toolCalls: [{ id: 'w', name: 'write_file', input: { path: 'a.txt', content: 'x '.repeat(500) } }] }
+        : { stopReason: 'end' };
+    };
+    await say('Write it');
+    expect(agentMessages()[0]).toMatchObject({ content: 'Done: a.txt is written.', status: 'complete', error: null });
+    expect(agentMessages()[0]!.changeSetId).not.toBeNull();
   });
 
   it('sends as much of a chat to another department as the user allows', async () => {
@@ -1445,11 +1491,11 @@ describe('departments working together', () => {
     };
     const rules = new WorkspaceRules(db, events);
     expect(await sent()).toMatch(/^The whole chat in #General[^]+\[User\]: First thing[^]+\[User\]: Second thing[^]+\[User\]: Go\n<\/chat>/);
-    rules.setChatLimit(workspaceId(), 10);
+    rules.add(workspaceId(), { text: 'Send at most 10 tokens of the chat' });
     const part = await sent();
     expect(part).toMatch(/^The newest part of the chat in #General \(\d+ older messages left out\)/);
     expect(part).not.toContain('First thing');
-    rules.setChatLimit(workspaceId(), 0);
+    rules.add(workspaceId(), { text: 'Send 0 tokens of the chat', conversationId: general });
     expect(await sent()).not.toContain('<chat>');
     expect(fake.requests[0]!.system).toContain('They get only your message');
   });
@@ -1470,50 +1516,18 @@ describe('departments working together', () => {
     expect(JSON.stringify(fake.requests.at(-2)!.messages)).toContain('[User]: Go');
   });
 
-  it("lets the user's newer word replace a rule and raise a limit", async () => {
-    const rules = new WorkspaceRules(db, events);
-    rules.add(workspaceId(), 'Write in English.');
-    rules.add(workspaceId(), 'Always write tests.');
-    rules.setTokenLimit(workspaceId(), 20_000);
-    rules.setChatLimit(workspaceId(), 100);
-    const save = async (message: string, input: object) => {
-      fake.requests.length = 0;
-      fake.script = async (request, n) => {
-        if (n === 1) return { stopReason: 'tool_use', toolCalls: [{ id: 'r', name: 'save_rule', input }] };
-        request.onText('ok');
-        return { stopReason: 'end' };
-      };
-      await say(message);
-      return (fake.requests[1]!.messages.at(-1) as { results: { content: string }[] }).results[0]!.content;
-    };
-    const texts = () => rules.list(workspaceId()).map((r) => r.text);
-
-    expect(await save('Türkçe yazın, limit 50 bin olsun, sohbetin tamamını gönderin', { user_words: 'Türkçe yazın, limit 50 bin olsun', replaces: [1], token_limit: 50_000, chat_token_limit: 'whole' })).toContain(
-      'replacing "Write in English."'
-    );
-    expect(texts()).toEqual(['Always write tests.', 'Türkçe yazın, limit 50 bin olsun']);
-    expect(app.workspaces.get(workspaceId())).toMatchObject({ tokenLimit: 50_000, chatTokenLimit: null });
-
-    // Not a number the user named, and not what the user is saying now: nothing changes.
-    expect(await save('Biraz daha harcayabilirsiniz', { user_words: 'Biraz daha harcayabilirsiniz', token_limit: 90_000 })).toContain('only the user can raise it');
-    expect(await save('Devam edin', { user_words: 'Türkçe yazın', replaces: [1] })).toContain('in the message you are working on now');
-    expect(await save('Bunu unutun', { user_words: 'Bunu unutun', replaces: [7] })).toBe('There is no company rule 7.');
-    expect(texts()).toHaveLength(2);
-    expect(app.workspaces.get(workspaceId())!.tokenLimit).toBe(50_000);
-  });
-
   it('enforces the token limit over all departments', async () => {
     const rules = new WorkspaceRules(db, events);
-    rules.setTokenLimit(workspaceId(), 2500);
+    const limit = rules.add(workspaceId(), { text: 'At most 2,500 tokens per request' });
     // 1000 tokens a reply: ali, veli, ali reach it; the next hand-over doesn't happen.
     fake.script = script({ ali: ['#Backend API one', '#Backend API two', '#Backend API three'] });
     await say('Go');
     expect(order()).toEqual(['ali', 'veli', 'ali']);
     expect(room(general).at(-1)).toBe(
-      'system: This request used 3,000 of the 2,500 tokens you allow, so the agents stopped here. Write again to continue, or change the limit in the Workspace tab.'
+      'system: This request used 3,000 of the 2,500 tokens you allow, so the agents stopped here. Write again to continue, or change the rule in the Workspace tab.'
     );
     // A new message starts from zero, and agents are told what the one before used.
-    rules.setTokenLimit(workspaceId(), null);
+    rules.remove(limit.id);
     fake.script = reply('ok');
     await say('Hi');
     expect(fake.requests.at(-1)!.system).toContain("0 so far for the user's current request, 3,000 for the one before it here.");
@@ -1524,7 +1538,7 @@ describe('departments working together', () => {
   });
 
   it('makes an agent sum up before a long reply passes the limit', async () => {
-    new WorkspaceRules(db, events).setTokenLimit(workspaceId(), 5000);
+    new WorkspaceRules(db, events).add(workspaceId(), { text: 'At most 5k tokens per request' });
     fake.script = async (request, n) => {
       if (request.toolChoice === 'none') {
         request.onText('Summary.');

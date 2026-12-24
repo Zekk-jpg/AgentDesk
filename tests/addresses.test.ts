@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { parseAddresses } from '../src/main/services/addresses';
-import { formatLocal, numbersIn, parseLocal } from '../src/main/services/clock';
+import { limitIn } from '../src/shared/ruleLimit';
+import { cutToTokens, estimateTokens } from '../src/main/services/tokens';
+import { formatLocal, parseLocal } from '../src/main/services/clock';
 import type { Agent, Conversation } from '../src/shared/domain';
 
 const department = (title: string) => ({ id: title, title }) as Conversation;
@@ -29,8 +31,30 @@ describe('parseAddresses', () => {
   });
 });
 
-it('finds the amounts named in a text', () => {
-  expect(numbersIn('50.000 ya da 50,000, 20k, 30 binden az, 1.5 milyon, 2 km, 7')).toEqual([50_000, 50_000, 20_000, 30_000, 1_500_000, 2, 7]);
+describe('token limits in rules', () => {
+  it.each([
+    ['örneğin en fazla 250 token harcayın', 'reply', 250],
+    ['Mesajlarınız 300 tokeni geçmesin', 'reply', 300],
+    ['Keep every answer under 1,500 tokens', 'reply', 1500],
+    ['İstek başına en fazla 50.000 token', 'request', 50_000],
+    ['Toplam token sınırı 40 bin olsun', 'request', 40_000],
+    ['En fazla 1.5 milyon token', 'request', 1_500_000],
+    ['At most 40k tokens', 'request', 40_000],
+    ['Departmanlara giden sohbet 500 tokeni geçmesin', 'chat', 500],
+    ['Send 0 tokens of the chat', 'chat', 0],
+    ['2 mesajda bir özet yaz, her mesaj en fazla 100 token', 'reply', 100]
+  ])('%s', (text, kind, tokens) => expect(limitIn(text)).toEqual({ kind, tokens }));
+
+  it.each(['Daha kısa yazın', 'En fazla 3 dosya değiştir', 'Az token harcayın', 'Günde en fazla 100 bin token', 'En az 500 token yazın'])('%s: none', (text) =>
+    expect(limitIn(text)).toBeNull()
+  );
+
+  it('cuts at a word, counting letters such as ş as more', () => {
+    expect(cutToTokens('short', 20)).toBe('short');
+    const cut = cutToTokens('görüşmek üzere '.repeat(50), 40);
+    expect(estimateTokens(cut)).toBeLessThanOrEqual(40);
+    expect(cut).toMatch(/(görüşmek|üzere)…$/);
+  });
 });
 
 describe('local times', () => {

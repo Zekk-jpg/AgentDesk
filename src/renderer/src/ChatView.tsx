@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent } from 'react';
 import type { Agent, AttachmentInfo, CommandDecision, Conversation, LiveCommand, Message, ToolStep, Workspace } from '../../shared/domain';
+import { RuleForm } from './CompanyRules';
 import { AgentsBar } from './DepartmentAgents';
-import { errorText, useChangeSets, useImageUrl, useLiveCommands, useMembers, useMessages, useRunSteps, useConversations, useSummary } from './data';
+import { errorText, useChangeSets, useImageUrl, useLiveCommands, useMembers, useMessages, useRunSteps, useConversations, useSummary, useWorkspaceRules } from './data';
 
 /** Matches the main process's limits, so mistakes show before sending. */
 const MAX_IMAGES = 4;
@@ -205,6 +206,8 @@ function MessageItem({
   const from = message.from;
   const open = from?.conversationId ? () => onOpenConversation(from.conversationId!) : null;
   const [stopping, setStopping] = useState(false);
+  const [makingRule, setMakingRule] = useState(false);
+  const rules = (useWorkspaceRules(workspaceId).data ?? []).filter((r) => r.about?.messageId === message.id);
   const steps = useRunSteps(message.authorKind === 'agent' ? message.runId : null).data ?? [];
   const current = streaming ? steps.findLast((s) => s.status === 'running') : undefined;
   const activity = waiting
@@ -248,6 +251,7 @@ function MessageItem({
   };
 
   return (
+    <>
     <article className={`msg msg-${message.authorKind} msg-${message.status}`} aria-busy={streaming}>
       <div className="msg-meta">
         <span className="msg-author">{author}</span>
@@ -274,7 +278,7 @@ function MessageItem({
             </button>
           </>
         )}
-        {message.authorKind === 'user' && message.content && <MakeRule workspaceId={workspaceId} text={message.content} />}
+        {!streaming && <MessageMenu onMakeRule={() => setMakingRule(true)} />}
       </div>
       {steps.length > 0 && <ToolSteps steps={steps} live={streaming} />}
       {command && <CommandCard command={command} />}
@@ -301,30 +305,51 @@ function MessageItem({
           {formatTokens(message.usage.inputTokens)} in · {formatTokens(message.usage.outputTokens)} out
         </p>
       )}
+      {rules.map((r) => (
+        <p key={r.id} className="small msg-rule">
+          <strong>Rule</strong> ({r.conversationId ? 'this department' : 'all departments'}): {r.text}
+        </p>
+      ))}
     </article>
+    {makingRule && <RuleForm workspaceId={workspaceId} message={message} onDone={() => setMakingRule(false)} />}
+    </>
   );
 }
 
-/** Turns what the user wrote into a rule for every agent of the workspace. */
-function MakeRule({ workspaceId, text }: { workspaceId: string; text: string }) {
-  const [state, setState] = useState<'idle' | 'saved' | { error: string }>('idle');
-  if (state === 'saved') return <span className="muted small">Saved as a rule for all agents</span>;
-  const save = async () => {
-    try {
-      // Who it was addressed to isn't part of the rule.
-      await window.agentDesk.workspaceRules.add(workspaceId, text.replace(/^(?:\s*@[A-Za-z][\w-]*[\s,:]*)+/, ''));
-      setState('saved');
-    } catch (err) {
-      setState({ error: errorText(err) });
-    }
-  };
+/** What can be done with a message. */
+function MessageMenu({ onMakeRule }: { onMakeRule(): void }) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: MouseEvent) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', close);
+    return () => document.removeEventListener('mousedown', close);
+  }, [open]);
+
   return (
-    <>
-      <button className="link-btn small make-rule" onClick={() => void save()} title="Every agent in every department keeps to it from now on">
-        Make this a rule
+    <div className="msg-menu" ref={root} onKeyDown={(e) => e.key === 'Escape' && setOpen(false)}>
+      <button className="icon-btn msg-menu-btn" onClick={() => setOpen(!open)} aria-label="Message menu" aria-haspopup="menu" aria-expanded={open} title="More">
+        ⋯
       </button>
-      {state !== 'idle' && <span className="error small">{state.error}</span>}
-    </>
+      {open && (
+        <div className="menu" role="menu">
+          <button
+            role="menuitem"
+            autoFocus
+            onClick={() => {
+              setOpen(false);
+              onMakeRule();
+            }}
+          >
+            Make a rule
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
 

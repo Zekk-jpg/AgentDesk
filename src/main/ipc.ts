@@ -239,16 +239,10 @@ export function registerIpc(deps: IpcDeps): void {
 
   // ---- company rules ----
   handle(IpcChannel.workspaceRulesList, z.tuple([id]), ([workspaceId]) => workspaceRules.list(workspaceId));
-  handle(IpcChannel.workspaceRulesAdd, z.tuple([id, z.string().max(5000)]), ([workspaceId, text]) => workspaceRules.add(workspaceId, text));
+  handle(IpcChannel.workspaceRulesAdd, z.tuple([id, z.object({ text: z.string().max(5000), conversationId: id.nullish(), messageId: id.nullish() })]), ([workspaceId, rule]) =>
+    workspaceRules.add(workspaceId, rule)
+  );
   handle(IpcChannel.workspaceRulesRemove, z.tuple([id]), ([ruleId]) => workspaceRules.remove(ruleId));
-  handle(IpcChannel.workspaceRulesSetTokenLimit, z.tuple([id, z.number().int().nullable()]), ([workspaceId, limit]) =>
-    workspaceRules.setTokenLimit(workspaceId, limit)
-  );
-
-  handle(IpcChannel.workspaceRulesSetChatLimit, z.tuple([id, z.number().int().nullable()]), ([workspaceId, limit]) =>
-    workspaceRules.setChatLimit(workspaceId, limit)
-  );
-
   // ---- commands (only the user's decision here lets one run) ----
   handle(IpcChannel.commandsLive, z.tuple([id]), ([conversationId]) => commands.live(conversationId));
   handle(

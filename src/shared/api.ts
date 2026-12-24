@@ -201,12 +201,9 @@ export interface AgentDeskApi {
   /** Standing rules every agent of a workspace gets with every reply. */
   workspaceRules: {
     list(workspaceId: string): Promise<WorkspaceRule[]>;
-    add(workspaceId: string, text: string): Promise<WorkspaceRule>;
+    /** For one department or all; `messageId` is the message it is about, kept with it. */
+    add(workspaceId: string, rule: { text: string; conversationId?: string | null; messageId?: string | null }): Promise<WorkspaceRule>;
     remove(id: string): Promise<void>;
-    /** Tokens one message may lead to, over all agents; null for no limit. Enforced by AgentDesk. */
-    setTokenLimit(workspaceId: string, limit: number | null): Promise<Workspace>;
-    /** Tokens of a chat that go along to another department; null for the whole chat. */
-    setChatLimit(workspaceId: string, limit: number | null): Promise<Workspace>;
   };
   /** Shell commands agents ask to run. Nothing runs until the user approves it here. */
   commands: {
@@ -305,8 +302,6 @@ export const IpcChannel = {
   workspaceRulesList: 'workspace-rules:list',
   workspaceRulesAdd: 'workspace-rules:add',
   workspaceRulesRemove: 'workspace-rules:remove',
-  workspaceRulesSetChatLimit: 'workspace-rules:set-chat-limit',
-  workspaceRulesSetTokenLimit: 'workspace-rules:set-token-limit',
   commandsLive: 'commands:live',
   commandsDecide: 'commands:decide',
   auditList: 'audit:list',

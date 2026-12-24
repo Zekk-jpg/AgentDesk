@@ -1677,13 +1677,43 @@ p.git-bar {
   }
 }
 
-.make-rule {
+.msg-menu {
+  position: relative;
   margin-left: auto;
-  opacity: 0;
 }
-.msg:hover .make-rule,
-.make-rule:focus-visible {
-  opacity: 1;
+.msg-menu-btn {
+  padding: 0 6px;
+  font-size: 16px;
+  line-height: 1;
+}
+.menu {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: 5;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 35%);
+}
+.menu button {
+  padding: 6px 12px;
+  border: none;
+  background: none;
+  color: inherit;
+  white-space: nowrap;
+}
+.menu button:hover,
+.menu button:focus-visible {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.msg-rule {
+  margin: 6px 0 0;
+  padding-left: 8px;
+  border-left: 2px solid var(--accent);
+  overflow-wrap: anywhere;
 }
 
 .rule-text {
@@ -1699,6 +1729,34 @@ p.git-bar {
 }
 .rule-add textarea {
   width: 100%;
+}
+.rule-add p {
+  margin: 0;
+}
+.rule-bubble {
+  margin: -4px 0 0 32px;
+  padding: 10px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+}
+.rule-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.rule-actions select {
+  width: auto;
+}
+.rule-quote {
+  display: -webkit-box;
+  margin: 4px 0;
+  padding-left: 8px;
+  overflow: hidden;
+  border-left: 2px solid var(--border);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
 }
 
 .task-edit input[type='datetime-local'] {

@@ -112,6 +112,21 @@ describe('migrations', () => {
     expect(column('SELECT conversation_id FROM agents ORDER BY rowid')).toEqual(['c1', 'c1', 'c3', null]);
   });
 
+  it('turns the limits of a workspace into rules in migration 12', () => {
+    const db = openSqlite(':memory:');
+    migrate(db, migrations.filter((m) => m.id <= 11));
+    db.exec(`INSERT INTO workspaces (id, name, root_path, token_limit, chat_token_limit, created_at, updated_at) VALUES
+      ('w1', 'a', '/a', 40000, 0, 't', 't'), ('w2', 'b', '/b', NULL, NULL, 't', 't');
+      INSERT INTO workspace_rules VALUES ('r', 'w1', 'Always write tests.', '@ali', 't');`);
+    migrate(db);
+    expect(db.prepare('SELECT workspace_id, text, limit_kind, limit_tokens FROM workspace_rules ORDER BY rowid').all().map((r) => Object.values(r))).toEqual([
+      ['w1', 'Always write tests.', null, null],
+      ['w1', 'At most 40000 tokens per request.', 'request', 40000],
+      ['w1', 'Send at most 0 tokens of a chat along to other departments.', 'chat', 0]
+    ]);
+    expect(Object.keys(db.prepare('SELECT * FROM workspaces').get()!)).not.toContain('token_limit');
+  });
+
   it('has unique, increasing migration ids', () => {
     const ids = migrations.map((m) => m.id);
     expect(ids).toEqual([...ids].sort((a, b) => a - b));

@@ -37,7 +37,7 @@ import { PathError } from '../workspace/sandbox';
 import { parseAddresses, sameTitle, type Addresses } from './addresses';
 import { AuditLog } from './auditLog';
 import type { ChangeSetService } from './changeSetService';
-import { formatLocal, numbersIn } from './clock';
+import { formatLocal } from './clock';
 import { CommandRules } from './commandRules';
 import { clipMiddle, CommandService, type CommandAnswer, type CommandResult } from './commandService';
 import { chatText, forAgents, planContext, SUMMARY_SYSTEM, summaryInput, toTranscript, type ContextLimits } from './contextBuilder';
@@ -46,7 +46,8 @@ import type { EventSink } from './events';
 import type { ProviderService } from './providerService';
 import type { TaskService } from './taskService';
 import { ruleLines, workplaceLines } from './workplace';
-import { WorkspaceRules } from './workspaceRules';
+import { WorkspaceRules, type Limits } from './workspaceRules';
+import { cutToTokens, estimateTokens } from './tokens';
 
 export interface RunnerOptions {
   /** How often streamed text is saved and pushed to the UI. */
@@ -128,10 +129,6 @@ interface Delivery {
 /** Longest single message, and longest text, read_department returns. */
 const DEPARTMENT_MESSAGE_CHARS = 4_000;
 const DEPARTMENT_CHARS = 30_000;
-/** How many of the user's latest messages a saved rule may quote. */
-const RULE_SOURCE_MESSAGES = 200;
-/** A shorter quote (characters) says nothing on its own. */
-const MIN_RULE_WORDS = 5;
 const DAY = 24 * 60 * 60 * 1000;
 /** Open tasks listed in an agent's instructions. */
 const TASKS_IN_PROMPT = 30;
@@ -347,7 +344,7 @@ export class AgentRunner {
     const plain = mentioned.filter((a) => !deliveries.get(here.id)?.agents.has(a.id));
     if (plain.length === 0 && deliveries.size === 0) return this.answer(here, reply, chain);
     if (chain.request.stopped) return;
-    if (chain.request.limitNoted || this.limitReached(here.workspaceId, chain.request)) {
+    if (chain.request.limitNoted || this.limitReached(here, chain.request)) {
       this.noteLimit(here, chain.request);
       return this.answer(here, reply, chain);
     }
@@ -407,16 +404,20 @@ export class AgentRunner {
     if (!agent) return this.giveUp(name, here, outer, 'the agent was removed.');
     // Without any answer there is nothing to continue with, and asking again would fail again.
     if (waiting.answered === 0) return this.giveUp(name, here, outer, 'it got no answer to what it asked.');
-    if (chain.request.limitNoted || this.limitReached(here.workspaceId, chain.request)) {
+    if (chain.request.limitNoted || this.limitReached(here, chain.request)) {
       this.noteLimit(here, chain.request);
       return this.giveUp(name, here, outer, 'the request reached the token limit.');
     }
     this.startRun(agent, waiting.last!, outer);
   }
 
-  /** Whether using `more` tokens would take a request over the workspace's limit. */
-  private limitReached(workspaceId: string, request: Request, more = 0): boolean {
-    const limit = this.workspaces.get(workspaceId)?.tokenLimit ?? null;
+  private limitsIn(here: Conversation): Limits {
+    return this.houseRules.limits(here.workspaceId, here.id);
+  }
+
+  /** Whether using `more` tokens would take a request over the limit in this department. */
+  private limitReached(here: Conversation, request: Request, more = 0): boolean {
+    const limit = this.limitsIn(here).request;
     return limit !== null && request.tokens + more >= limit;
   }
 
@@ -424,10 +425,10 @@ export class AgentRunner {
   private noteLimit(here: Conversation, request: Request): void {
     if (request.limitNoted) return;
     request.limitNoted = true;
-    const limit = this.workspaces.get(here.workspaceId)?.tokenLimit ?? 0;
+    const limit = this.limitsIn(here).request ?? 0;
     this.systemMessage(
       here.id,
-      `This request used ${request.tokens.toLocaleString('en-US')} of the ${limit.toLocaleString('en-US')} tokens you allow, so the agents stopped here. Write again to continue, or change the limit in the Workspace tab.`
+      `This request used ${request.tokens.toLocaleString('en-US')} of the ${limit.toLocaleString('en-US')} tokens you allow, so the agents stopped here. Write again to continue, or change the rule in the Workspace tab.`
     );
   }
 
@@ -472,7 +473,7 @@ export class AgentRunner {
   }
 
   /** read_department and save_rule, for an agent working in `here`. */
-  private teamFor(agent: Agent, here: Conversation, chain: Chain): TeamAccess {
+  private teamFor(here: Conversation): TeamAccess {
     return {
       read: (name, count) => {
         const wanted = name.trim().replace(/^#\s*/, '');
@@ -494,55 +495,6 @@ export class AgentRunner {
         }
         return { title: there.title, text: texts.join('\n\n'), count: texts.length };
       },
-      saveRule: ({ userWords, replaces, tokenLimit, chatTokenLimit }) => {
-        // A rule stays in every agent's instructions, so only the user's own words are saved:
-        // text from a file or another agent can't become one.
-        const plain = (text: string) => text.toLowerCase().replace(/\s+/g, ' ').trim();
-        const words = plain(userWords);
-        const said = this.messages
-          .list(here.id, { limit: RULE_SOURCE_MESSAGES })
-          .messages.some((m) => m.authorKind === 'user' && words.length >= MIN_RULE_WORDS && plain(m.content).includes(words));
-        if (!said) throw new UserError('user_words was not found in what the user wrote here. Copy it exactly from their message; if the user did not say it, do not save it.');
-        // Taking a rule or limit away needs the message being answered now, not an old one.
-        const request = this.messages.get(chain.rootMessageId)?.content ?? '';
-        const saysNow = plain(request).includes(words);
-        const existing = this.houseRules.list(here.workspaceId);
-        const old = replaces.map((n) => {
-          const rule = existing[n - 1];
-          if (!rule) throw new UserError(`There is no company rule ${n}.`);
-          return rule;
-        });
-        if (!saysNow && (old.length > 0 || chatTokenLimit === 'whole')) {
-          throw new UserError('Only what the user says in the message you are working on now can change an earlier rule.');
-        }
-        const by = `@${agent.name}`;
-        const before = this.workspaces.get(here.workspaceId);
-        const saved: string[] = [];
-        // The limit goes first: if it is refused, nothing is saved.
-        if (tokenLimit !== undefined) {
-          this.houseRules.setTokenLimit(here.workspaceId, tokenLimit, by, saysNow && numbersIn(userWords).includes(tokenLimit));
-          saved.push(`at most ${tokenLimit.toLocaleString('en-US')} tokens per request`);
-        }
-        if (chatTokenLimit !== undefined) {
-          const limit = chatTokenLimit === 'whole' ? null : chatTokenLimit;
-          if (!saysNow && limit !== null && before?.chatTokenLimit != null && limit > before.chatTokenLimit) {
-            throw new UserError('Only what the user says in the message you are working on now can raise this limit.');
-          }
-          this.houseRules.setChatLimit(here.workspaceId, limit, by);
-          saved.push(
-            limit === null ? 'the whole chat goes along to other departments' : `at most ${limit.toLocaleString('en-US')} tokens of a chat go along to other departments`
-          );
-        }
-        const rule = this.houseRules.add(here.workspaceId, userWords, by);
-        saved.unshift(`"${rule.text}"`);
-        for (const gone of new Set(old)) {
-          if (gone.id === rule.id) continue;
-          this.houseRules.remove(gone.id, by);
-          saved.push(`replacing "${gone.text}"`);
-        }
-        this.systemMessage(here.id, `${by} saved a rule for all departments: ${saved.join('; ')}. You can change it in the Workspace tab.`);
-        return `Saved for every department: ${saved.join('; ')}.`;
-      }
     };
   }
 
@@ -607,9 +559,14 @@ export class AgentRunner {
     const flush = () => {
       timer = undefined;
       if (this.closed) return;
-      this.messages.update(messageId, { content: text });
+      this.messages.update(messageId, { content: fitted() });
       const current = this.messages.get(messageId);
       if (current) this.events.emit({ type: 'message.updated', message: current });
+    };
+    /** The text within the user's limit per message: the end of a reply matters more than remarks on the way. */
+    const fitted = (): string => {
+      if (replyLimit === null || estimateTokens(text) <= replyLimit) return text;
+      return cutToTokens(text.slice(turnStart).trim() || text.slice(0, turnStart).trim(), replyLimit);
     };
     const scheduleFlush = () => {
       timer ??= setTimeout(flush, this.flushIntervalMs);
@@ -624,6 +581,7 @@ export class AgentRunner {
     /** Tasks this reply gave to other agents. */
     const assigned = new Set<string>();
     let sentImages = false;
+    let replyLimit: number | null = null;
     /** Ended early because of the token limit. */
     let limited = false;
     const conversation = this.conversations.get(trigger.conversationId);
@@ -631,7 +589,8 @@ export class AgentRunner {
     try {
       signal.throwIfAborted();
       if (!conversation) throw new UserError('The department was deleted.');
-      if (this.limitReached(conversation.workspaceId, chain.request)) throw new TokenLimitError();
+      if (this.limitReached(conversation, chain.request)) throw new TokenLimitError();
+      replyLimit = this.limitsIn(conversation).reply;
       // May start a local model server first, which can take a while.
       const provider = await this.providers.resolve(agent.providerId, signal);
       signal.throwIfAborted(); // stopped while the provider was being set up
@@ -643,7 +602,7 @@ export class AgentRunner {
         const ctx: ToolContext = {
           view: new FileView(sandbox, this.changeSets.pendingFiles(conversation.id)),
           tasks: this.taskService.forAgent(conversation.workspaceId, conversation.id, agent, (task) => assigned.add(task.id)),
-          team: this.teamFor(agent, conversation, chain)
+          team: this.teamFor(conversation)
         };
         view = ctx.view;
         if (canRunCommands) {
@@ -668,7 +627,7 @@ export class AgentRunner {
       usage = addUsage(usage, context.usage);
       if (context.usage) chain.request.tokens += totalTokens(context.usage);
       const chat = this.askersChat(conversation, chain);
-      let chatTokens = this.workspaces.get(conversation.workspaceId)?.chatTokenLimit ?? null;
+      let chatTokens = chat && this.limitsIn(chat.from).chat;
       const withChat = (): ChatMessage[] => {
         const text = chat && chatText(chat.department, chat.messages, chatTokens);
         return text ? prepend(text, context.history) : [...context.history];
@@ -682,12 +641,14 @@ export class AgentRunner {
       for (let iteration = 1; ; iteration++) {
         turnStart = text.length;
         let separated = false;
+        /** Ends a model call that goes on far beyond the limit per message; nobody would see the rest. */
+        const enough = new AbortController();
         const request: ChatRequest = {
           model: agent.model,
           system,
           messages: history,
           ...(specs.length && { tools: specs, toolChoice: wrapUp ? ('none' as const) : ('auto' as const) }),
-          signal,
+          signal: replyLimit === null ? signal : AbortSignal.any([signal, enough.signal]),
           onText: (delta) => {
             // Separate the text of successive model calls by a blank line.
             if (!separated && turnStart > 0 && delta.trim()) {
@@ -695,6 +656,9 @@ export class AgentRunner {
               separated = true;
             }
             if (text.length > 0 || delta.trim()) text += delta;
+            const turn = text.slice(turnStart).trimStart();
+            // A tool call may follow the text, so it isn't stopped right at the limit; one written as text isn't at all.
+            if (replyLimit !== null && !/^(\{|```|<tool_call>)/.test(turn) && estimateTokens(turn) > 2 * replyLimit) enough.abort();
             scheduleFlush();
           },
           onRetry: () => {
@@ -712,6 +676,10 @@ export class AgentRunner {
             if (result.usage?.outputTokens && seconds > 0) this.speeds.set(agent.id, result.usage.outputTokens / seconds);
             break;
           } catch (tooLong) {
+            if (enough.signal.aborted && !signal.aborted) {
+              result = { text: text.slice(turnStart).trim(), toolCalls: [], stopReason: 'end', usage: null };
+              break;
+            }
             // Another department's whole chat may be more than this model can read: send as much
             // of its newest part as fits.
             if (iteration > 1 || !chat || chatTokens === 0 || !isTooLong(tooLong)) throw tooLong;
@@ -725,6 +693,10 @@ export class AgentRunner {
               this.systemMessage(conversation.id, `The whole chat of #${chat.department} is too long for @${agent.name}'s model (${agent.model}), so only its newest part was sent.`);
             }
           }
+        }
+        if (enough.signal.aborted) {
+          const output = estimateTokens(result.text);
+          result = { ...result, toolCalls: [], stopReason: 'end', usage: result.usage ?? { inputTokens: callTokens(request, { ...result, text: '' }), outputTokens: output } };
         }
         usage = addUsage(usage, result.usage);
         const used = callTokens(request, result);
@@ -771,7 +743,7 @@ export class AgentRunner {
 
         const results = await this.runTools(runId, conversation.id, iteration, tools, toolContext!, calls);
         // Stop while there is still room for one more call like this one, to sum up.
-        const nearLimit = this.limitReached(conversation.workspaceId, chain.request, 2 * used);
+        const nearLimit = this.limitReached(conversation, chain.request, 2 * used);
         wrapUp = iteration >= agent.maxSteps || nearLimit;
         const note = nearLimit ? WRAP_UP_LIMIT : wrapUp ? WRAP_UP : undefined;
         if (nearLimit) limited = true;
@@ -787,6 +759,10 @@ export class AgentRunner {
         }
         signal.throwIfAborted();
       }
+
+      const whole = text;
+      text = fitted();
+      if (text !== whole && text.endsWith('…')) error ??= `Cut off at your limit of ${replyLimit!.toLocaleString('en-US')} tokens per message.`;
 
       if (status === 'complete' && !text.trim() && !view?.changes().length && appliedSets.length === 0) {
         status = 'error';
@@ -1026,6 +1002,7 @@ export class AgentRunner {
         asker: this.askerOf(conversation, chain),
         hasTools,
         now: new Date(),
+        limits: this.limitsIn(conversation),
         tokens: {
           request: chain.request.tokens,
           previousRequest: this.runs.previousRequestTokens(conversation.id, chain.rootMessageId),
@@ -1039,13 +1016,13 @@ export class AgentRunner {
       hasTools ? this.taskLines(workspace.id, conversation.id) : '',
       'Reply in Markdown.',
       summary ? `\nSummary of the earlier part of this conversation (those messages are not shown):\n${summary.content}\n` : '',
-      ...ruleLines(this.houseRules.list(workspace.id), hasTools)
+      ...ruleLines(this.houseRules.listFor(workspace.id, conversation.id))
     ].filter(Boolean);
     return agent.systemPrompt ? `${agent.systemPrompt}\n\n${lines.join('\n')}` : lines.join('\n');
   }
 
   /** The chat of the department that waits for this reply, up to the message that asked. */
-  private askersChat(here: Conversation, chain: Chain): { department: string; messages: Message[] } | null {
+  private askersChat(here: Conversation, chain: Chain): { from: Conversation; department: string; messages: Message[] } | null {
     const waiting = chain.replyTo;
     if (!waiting || waiting.conversationId === here.id) return null;
     const there = this.conversations.get(waiting.conversationId);
@@ -1055,7 +1032,7 @@ export class AgentRunner {
       .filter((m) => (m.authorKind !== 'system' || m.from) && (m.content.trim() || m.attachments.length))
       .map(forAgents);
     // The message that asked is in this department's own chat already.
-    return { department: there.title, messages: messages.filter((m) => m.id !== waiting.messageId) };
+    return { from: there, department: there.title, messages: messages.filter((m) => m.id !== waiting.messageId) };
   }
 
   /** Who in another department this reply goes back to. */

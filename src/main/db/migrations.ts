@@ -418,6 +418,34 @@ export const migrations: readonly Migration[] = [
         created_at   TEXT NOT NULL
       );
     `
+  },
+  {
+    id: 12,
+    name: 'rules_about_messages',
+    sql: `
+      -- Only for one department; NULL: for all.
+      ALTER TABLE workspace_rules ADD COLUMN conversation_id TEXT REFERENCES conversations(id) ON DELETE CASCADE;
+
+      -- The message the rule was written about: a copy, which outlives it (so no foreign key).
+      ALTER TABLE workspace_rules ADD COLUMN message_id TEXT;
+      ALTER TABLE workspace_rules ADD COLUMN message_author TEXT; -- 'you' or '@agent'
+      ALTER TABLE workspace_rules ADD COLUMN message_text TEXT;
+
+      -- The token limit the rule names, enforced by AgentDesk: per message an agent writes
+      -- (reply), per message from the user (request), or of a chat sent along (chat).
+      ALTER TABLE workspace_rules ADD COLUMN limit_kind TEXT CHECK (limit_kind IN ('reply', 'request', 'chat'));
+      ALTER TABLE workspace_rules ADD COLUMN limit_tokens INTEGER CHECK (limit_tokens >= 0);
+
+      -- Limits used to be settings of the workspace; now each belongs to a rule.
+      INSERT INTO workspace_rules (id, workspace_id, text, created_by, created_at, limit_kind, limit_tokens)
+        SELECT lower(hex(randomblob(16))), id, 'At most ' || token_limit || ' tokens per request.', 'you', updated_at, 'request', token_limit
+        FROM workspaces WHERE token_limit IS NOT NULL;
+      INSERT INTO workspace_rules (id, workspace_id, text, created_by, created_at, limit_kind, limit_tokens)
+        SELECT lower(hex(randomblob(16))), id, 'Send at most ' || chat_token_limit || ' tokens of a chat along to other departments.', 'you', updated_at, 'chat', chat_token_limit
+        FROM workspaces WHERE chat_token_limit IS NOT NULL;
+      ALTER TABLE workspaces DROP COLUMN token_limit;
+      ALTER TABLE workspaces DROP COLUMN chat_token_limit;
+    `
   }
 ];
 
