@@ -1,40 +1,26 @@
 # Code signing policy
 
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
-[SignPath Foundation](https://signpath.org).
+AgentDesk's release files are **not code-signed** at the moment. Windows PCs with Smart App
+Control turned on block the unsigned installer; elsewhere SmartScreen may warn before it runs.
 
-## What is signed
+Official releases are published only on this repository's
+[releases page](https://github.com/Zekk-jpg/AgentDesk/releases). They are built from its source
+code by the [Release workflow](.github/workflows/release.yml) on GitHub-hosted runners, when a
+version tag is pushed.
 
-The Windows release files of AgentDesk:
-
-- `AgentDesk.exe`, the application;
-- `AgentDesk-<version>-setup-x64.exe`, the installer.
-
-They are built from this repository's source code by the
-[Release workflow](.github/workflows/release.yml) on GitHub-hosted runners, when a version tag
-is pushed. SignPath checks that each file it signs comes from that workflow run. Every signing
-request for a release is approved by hand by an approver (below) before it is signed.
-
-Only AgentDesk's own files are signed. Files that come from other projects, such as the
-Electron runtime's libraries, keep the form their projects publish them in.
-
-Signed files carry the product name `AgentDesk` and the release's version; SignPath refuses to
-sign files whose version information doesn't match. The rules are in
-[`.signpath/artifact-configurations`](.signpath/artifact-configurations).
+If releases are signed later, this page will say by whom and which files.
 
 ## Team
 
 | Role | Members |
 |---|---|
 | Committers and reviewers | [Zekk-jpg](https://github.com/Zekk-jpg) |
-| Approvers | [Zekk-jpg](https://github.com/Zekk-jpg) |
 
 - Committers may change the source code without further review.
 - Reviewers review every change from anyone who is not a committer (pull requests) before it
   is merged.
-- Approvers approve each signing request.
 
-All team members use multi-factor authentication for GitHub and for SignPath.
+All team members use multi-factor authentication for GitHub.
 
 ## Privacy policy
 

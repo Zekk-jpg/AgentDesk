@@ -161,9 +161,10 @@ Each phase ends with something that runs, with tests. Done: phases 1 to 6.
      unsigned.
    - Windows signing (decided after 0.1.0): unsigned installers are blocked outright where
      Smart App Control is on, so signing is required, not optional. Azure Artifact Signing
-     takes individuals only from the US and Canada; the SignPath Foundation's free open-source
-     program is used instead (publisher "SignPath Foundation"). Its rules shape the release
-     workflow: signing requests come from the GitHub workflow, each release is approved by
+     takes individuals only from the US and Canada. The SignPath Foundation's free open-source
+     program declined the project in December 2026 (not enough public visibility yet), so
+     releases stay unsigned until another way is chosen. The workflow keeps its SignPath steps,
+     switched off, for a later application. They follow the program's rules: signing requests come from the GitHub workflow, each release is approved by
      hand, only AgentDesk's own files are signed (`AgentDesk.exe` and the installer, not
      Electron's DLLs), and the version information is checked. After SignPath signs the
      installer, `latest.yml` and the blockmap are recomputed. Open: whether Smart App Control

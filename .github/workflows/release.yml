@@ -6,7 +6,8 @@
 # signed if signing is set up, but nothing is published; the files are kept as workflow
 # artifacts for a week.
 #
-# Windows signing goes through SignPath (see CODE_SIGNING_POLICY.md) and switches on when the
+# Windows releases are not signed yet (see CODE_SIGNING_POLICY.md). Signing through SignPath is
+# prepared but off; it switches on when the
 # secret SIGNPATH_API_TOKEN and the variable SIGNPATH_ORGANIZATION_ID exist. Variables:
 #   SIGNPATH_PROJECT_SLUG    default AgentDesk
 #   SIGNPATH_SIGNING_POLICY  test-signing (default; trial runs only) or release-signing
