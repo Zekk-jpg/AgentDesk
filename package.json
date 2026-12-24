@@ -1,7 +1,7 @@
 {
   "name": "agentdesk",
   "productName": "AgentDesk",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "description": "Cross-platform desktop app where humans and AI agents work on software projects together.",
   "license": "MIT",
