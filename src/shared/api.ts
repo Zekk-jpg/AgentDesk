@@ -16,6 +16,8 @@ import type {
   ChangeSet,
   ChangeSetDetail,
   CommandDecision,
+  ConsultantMessage,
+  ConsultantSettings,
   GitCommitResult,
   GitStatus,
   GitSyncResult,
@@ -198,6 +200,26 @@ export interface AgentDeskApi {
     /** The tool calls a reply made, in order. */
     steps(runId: string): Promise<ToolStep[]>;
   };
+  /**
+   * Advises the user on setting up and running companies. A chat belongs to a workspace, or
+   * (null) to a company that doesn't exist yet.
+   */
+  consultant: {
+    settings(): Promise<ConsultantSettings>;
+    /** The provider must be a general one. */
+    setSettings(settings: { providerId: string; model: string }): Promise<ConsultantSettings>;
+    messages(workspaceId: string | null): Promise<ConsultantMessage[]>;
+    send(workspaceId: string | null, content: string): Promise<ConsultantMessage>;
+    stop(workspaceId: string | null): Promise<void>;
+    /** Deletes the chat; what was set up stays. */
+    clear(workspaceId: string | null): Promise<void>;
+    /**
+     * Sets up the plan of a message: with the rules (by index) the user accepts, and other
+     * models where they chose one. For a new company it opens a folder picker first; resolves to
+     * null if the user cancels that.
+     */
+    apply(messageId: string, choices: { rules: number[]; models: { department: string; agent: string; providerId: string; model: string }[] }): Promise<Workspace | null>;
+  };
   /** Standing rules every agent of a workspace gets with every reply. */
   workspaceRules: {
     list(workspaceId: string): Promise<WorkspaceRule[]>;
@@ -299,6 +321,13 @@ export const IpcChannel = {
   runsCancelWorkspace: 'runs:cancel-workspace',
   runsActive: 'runs:active',
   runsUsage: 'runs:usage',
+  consultantSettings: 'consultant:settings',
+  consultantSetSettings: 'consultant:set-settings',
+  consultantMessages: 'consultant:messages',
+  consultantSend: 'consultant:send',
+  consultantStop: 'consultant:stop',
+  consultantClear: 'consultant:clear',
+  consultantApply: 'consultant:apply',
   workspaceRulesList: 'workspace-rules:list',
   workspaceRulesAdd: 'workspace-rules:add',
   workspaceRulesRemove: 'workspace-rules:remove',

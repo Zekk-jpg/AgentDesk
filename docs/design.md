@@ -47,6 +47,7 @@ locks.
 | `audit_events` | The activity log: notable actions, append-only (see below) |
 | `command_rules` | Commands allowed to run without asking, per workspace and folder |
 | `workspace_rules` | Standing rules given to every agent of the workspace |
+| `consultant_messages` | The chats with the consultant, with the plans it proposed |
 
 ## Main-process services
 
@@ -236,6 +237,37 @@ Each phase ends with something that runs, with tests. Done: phases 1 to 6.
   user may still reject; changing the same file as another department gives the agent a warning.
 - The sidebar marks departments that are working or wait for approval; "Stop all agents" in the
   Workspace tab stops every reply of the workspace and what would have followed.
+
+### After phase 6: the consultant
+
+- The consultant helps the user set up and run companies (workspaces). It is not an agent: it
+  belongs to no department, does no project work, and has its own page (Consultant in the
+  sidebar). Its model comes from a general provider, because a workspace's key is only for that
+  workspace's work.
+- One chat per workspace, and one about a company that doesn't exist yet. When a plan for a new
+  company is set up, that chat goes on as the new workspace's.
+- It decides nothing. `propose_plan` shows a plan as a card: departments, agents (role,
+  instructions, model, access), who works with whom, rules, or changes to an existing company.
+  Only the user's click sets it up (`consultant.apply` over IPC; the consultant has no tool for
+  it). Before that the user can choose other models and untick rules; the ticked ones become the
+  user's own rules. A newer plan replaces the one before.
+- A plan is checked before it is shown (names, departments, providers, that each model is in
+  the provider's list, rule limits); mistakes go back to the model. It is set up in one
+  transaction: all of it or nothing. If the company changed meanwhile so that it no longer fits,
+  it is refused.
+- For a new company the folder comes from the system's folder dialog, opened by the main
+  process. A folder that is already a workspace is refused. The default department General
+  is only there if the plan has it.
+- When a plan renames a department, "#Old name" becomes the new one in all agents' instructions.
+- "Who works with whom" becomes part of the new agents' instructions; how to write to other
+  departments is something AgentDesk tells every agent anyway.
+- Models: `list_models` gives the ids of the workspace's own providers and the general ones.
+  Prices aren't known to AgentDesk, so the consultant is told to say so.
+- It sees a company's departments, agents, rules, open tasks and token use, because the user
+  wants advice on them (agents still don't see totals). It does not see project files,
+  what is written in the departments, or keys. It can't propose deleting departments or rules:
+  deleting a department deletes its chat, so the user does that.
+- Its own token use shows on each answer and isn't counted for the workspace.
 
 ### After phase 6: running commands
 

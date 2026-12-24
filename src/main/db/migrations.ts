@@ -446,6 +446,28 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE workspaces DROP COLUMN token_limit;
       ALTER TABLE workspaces DROP COLUMN chat_token_limit;
     `
+  },
+  {
+    id: 13,
+    name: 'consultant',
+    sql: `
+      -- The chats with the consultant: one per workspace; workspace NULL: about a company
+      -- that doesn't exist yet.
+      CREATE TABLE consultant_messages (
+        id            TEXT PRIMARY KEY,
+        workspace_id  TEXT REFERENCES workspaces(id) ON DELETE CASCADE,
+        role          TEXT NOT NULL CHECK (role IN ('user', 'consultant', 'note')),
+        content       TEXT NOT NULL,
+        status        TEXT NOT NULL,
+        error         TEXT,
+        input_tokens  INTEGER,
+        output_tokens INTEGER,
+        plan          TEXT, -- JSON: a CompanyPlan the consultant proposed with this message
+        plan_status   TEXT CHECK (plan_status IN ('pending', 'applied', 'replaced')),
+        created_at    TEXT NOT NULL
+      );
+      CREATE INDEX idx_consultant_messages_workspace ON consultant_messages(workspace_id);
+    `
   }
 ];
 

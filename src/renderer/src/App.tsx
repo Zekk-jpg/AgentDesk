@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { AppEvent } from '../../shared/domain';
 import { ChatView } from './ChatView';
+import { ConsultantView } from './ConsultantView';
 import { useQueryClient } from '@tanstack/react-query';
 import { cacheWorkspace, errorText, useAppEvents, useConversations, useWorkspaces } from './data';
 import { RightPanel, type PanelTab } from './RightPanel';
@@ -25,7 +26,9 @@ function loadSelection(): Selection {
 
 export function App() {
   const [selection, setSelection] = useState<Selection>(loadSelection);
-  const [showSettings, setShowSettings] = useState(false);
+  const [page, setPage] = useState<'chat' | 'consultant' | 'settings'>('chat');
+  /** The company the consultant is asked about; null for a new one. */
+  const [consulted, setConsulted] = useState<string | null>(null);
   const [addError, setAddError] = useState<string | null>(null);
   const [panelTab, setPanelTab] = useState<PanelTab>('workspace');
   const [openChangeSetId, setOpenChangeSetId] = useState<string | null>(null);
@@ -56,6 +59,7 @@ export function App() {
   const onEvent = useCallback((event: AppEvent) => {
     if (event.type === 'workspace.removed') {
       setSelection((s) => (s.workspaceId === event.workspaceId ? { workspaceId: null, conversationId: null } : s));
+      setConsulted((id) => (id === event.workspaceId ? null : id));
     }
   }, []);
   useAppEvents(onEvent);
@@ -67,7 +71,12 @@ export function App() {
 
   const select = (next: Selection) => {
     setSelection(next);
-    setShowSettings(false);
+    setPage('chat');
+  };
+
+  const consult = (workspaceId: string | null) => {
+    setConsulted(workspaceId);
+    setPage('consultant');
   };
 
   const addWorkspace = async () => {
@@ -86,23 +95,33 @@ export function App() {
   const conversation = conversations.data?.find((c) => c.id === selection.conversationId) ?? null;
 
   let main;
-  if (showSettings) main = <SettingsView />;
+  if (page === 'settings') main = <SettingsView />;
+  else if (page === 'consultant')
+    main = (
+      <ConsultantView
+        workspaces={workspaces.data ?? []}
+        company={consulted}
+        onCompany={setConsulted}
+        onOpenWorkspace={(workspaceId) => select({ workspaceId, conversationId: null })}
+      />
+    );
   else if (workspace && conversation) main = <ChatView key={conversation.id} workspace={workspace} conversation={conversation} onReviewChanges={reviewChanges} onOpenConversation={(conversationId) => select({ workspaceId: workspace.id, conversationId })} />;
-  else main = <EmptyState hasWorkspaces={(workspaces.data?.length ?? 0) > 0} onAddWorkspace={addWorkspace} />;
+  else main = <EmptyState hasWorkspaces={(workspaces.data?.length ?? 0) > 0} onAddWorkspace={addWorkspace} onConsult={() => consult(null)} />;
 
   return (
-    <div className={workspace && !showSettings ? `shell with-panel${panelTab === 'changes' ? ' wide-panel' : ''}` : 'shell'}>
+    <div className={workspace && page === 'chat' ? `shell with-panel${panelTab === 'changes' ? ' wide-panel' : ''}` : 'shell'}>
       <Sidebar
         workspaces={workspaces.data ?? []}
         selection={selection}
         onSelect={select}
         onAddWorkspace={() => void addWorkspace()}
         addError={addError}
-        settingsOpen={showSettings}
-        onOpenSettings={() => setShowSettings(true)}
+        page={page}
+        onOpenSettings={() => setPage('settings')}
+        onOpenConsultant={() => setPage('consultant')}
       />
       <main className="main">{main}</main>
-      {workspace && !showSettings && (
+      {workspace && page === 'chat' && (
         <RightPanel
           workspace={workspace}
           conversationId={conversation?.id ?? null}
@@ -117,7 +136,7 @@ export function App() {
   );
 }
 
-function EmptyState({ hasWorkspaces, onAddWorkspace }: { hasWorkspaces: boolean; onAddWorkspace(): void }) {
+function EmptyState({ hasWorkspaces, onAddWorkspace, onConsult }: { hasWorkspaces: boolean; onAddWorkspace(): void; onConsult(): void }) {
   return (
     <div className="empty">
       <h1>Welcome to AgentDesk</h1>
@@ -127,6 +146,13 @@ function EmptyState({ hasWorkspaces, onAddWorkspace }: { hasWorkspaces: boolean;
           : 'Add a project folder as a workspace to get started. Your files stay where they are.'}
       </p>
       <button onClick={() => void onAddWorkspace()}>Add workspace…</button>
+      <p className="muted small empty-consult">
+        Or{' '}
+        <button className="link-btn small" onClick={onConsult}>
+          describe your project to the consultant
+        </button>
+        , who proposes departments and agents for it.
+      </p>
     </div>
   );
 }

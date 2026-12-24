@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { errorText } from './data';
 
 /** Providers such as OpenRouter list hundreds of models; the rest appears as the search narrows. */
@@ -22,6 +22,7 @@ export function ModelPicker({
   onChange(model: string): void;
   onPick(model: string): void;
 }) {
+  const id = useId();
   const [models, setModels] = useState<string[]>([]);
   const [note, setNote] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
@@ -83,13 +84,13 @@ export function ModelPicker({
 
   return (
     <div className="model-picker">
-      <label htmlFor="agent-model">Model</label>
+      <label htmlFor={id}>Model</label>
       <input
-        id="agent-model"
+        id={id}
         role="combobox"
         aria-expanded={open && shown.length > 0}
-        aria-controls="agent-model-list"
-        aria-activedescendant={active >= 0 ? `agent-model-${active}` : undefined}
+        aria-controls={`${id}-list`}
+        aria-activedescendant={active >= 0 ? `${id}-${active}` : undefined}
         autoComplete="off"
         spellCheck={false}
         value={value}
@@ -106,11 +107,11 @@ export function ModelPicker({
         }}
       />
       {open && shown.length > 0 && (
-        <ul id="agent-model-list" className="model-list" role="listbox" aria-label="Models" ref={list}>
+        <ul id={`${id}-list`} className="model-list" role="listbox" aria-label="Models" ref={list}>
           {shown.map((model, i) => (
             <li
               key={model}
-              id={`agent-model-${i}`}
+              id={`${id}-${i}`}
               role="option"
               aria-selected={model === value}
               className={i === active ? 'active' : undefined}

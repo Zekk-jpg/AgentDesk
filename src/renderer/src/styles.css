@@ -1772,3 +1772,85 @@ p.git-bar {
   display: flex;
   justify-content: space-between;
 }
+
+/* ---- consultant ---- */
+
+.consultant-setup {
+  padding: 16px 20px;
+  max-width: 760px;
+  overflow: auto;
+}
+
+.consultant .link-btn,
+.empty-consult .link-btn {
+  color: var(--accent);
+}
+
+.consultant-activity {
+  margin: 4px 0 0;
+}
+
+.empty-consult {
+  margin-top: 14px;
+}
+
+.plan {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.plan-done {
+  border-color: var(--border);
+}
+
+.plan-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.plan-part {
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+
+.plan-part h3 {
+  margin: 0 0 2px;
+  font-size: 13px;
+}
+
+.plan-part ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.plan-agent {
+  padding: 4px 0 4px 10px;
+  overflow-wrap: anywhere;
+}
+
+.plan-agent summary {
+  cursor: pointer;
+}
+
+.plan-instructions {
+  padding: 4px 0 4px 10px;
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+.plan-rule {
+  align-items: flex-start;
+  margin: 4px 0;
+}
+
+.plan .form-actions {
+  align-items: center;
+  margin-top: 8px;
+}

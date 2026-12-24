@@ -50,7 +50,7 @@ export interface ToolOutcome {
   output?: string;
 }
 
-interface ToolDef<S extends z.ZodType> {
+export interface ToolDef<S extends z.ZodType> {
   name: string;
   description: string;
   schema: S;
@@ -64,7 +64,7 @@ interface ToolDef<S extends z.ZodType> {
   run(ctx: ToolContext, input: z.infer<S>): ToolOutcome | Promise<ToolOutcome>;
 }
 
-const define = <S extends z.ZodType>(def: ToolDef<S>) => def;
+export const define = <S extends z.ZodType>(def: ToolDef<S>) => def;
 
 const MAX_LIST = 500;
 const MAX_READ_LINES = 2000;

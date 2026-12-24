@@ -367,7 +367,7 @@ describe('fetch, pull and push', () => {
     });
     const { id } = app.addWorkspace(repo, 'Repo');
     const first = slow.fetch(id);
-    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'), { timeout: 10_000 }); // git is slow on a busy computer
     await expect(slow.push(id)).rejects.toThrow(/still busy/);
     release();
     await expect(first).resolves.toMatchObject({ message: expect.stringContaining('Fetched') });

@@ -6,7 +6,7 @@ import { errorText, useAgents, useConversations, useMembers, useProviders } from
 import { ModelPicker } from './ModelPicker';
 import { NewProviderForm } from './ProvidersSettings';
 
-const ACCESS_LABEL: Record<ToolAccess, string> = {
+export const ACCESS_LABEL: Record<ToolAccess, string> = {
   write: 'Read and change files, tasks',
   read: 'Read files, tasks',
   none: 'No tools (chat only)'

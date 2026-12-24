@@ -10,6 +10,7 @@ import type { AuditLog } from './services/auditLog';
 import type { CommandRules } from './services/commandRules';
 import type { GitService } from './services/gitService';
 import type { CommandService } from './services/commandService';
+import type { ConsultantService } from './services/consultantService';
 import { UserError } from './services/errors';
 import type { ProviderService } from './services/providerService';
 import type { TaskService } from './services/taskService';
@@ -21,6 +22,7 @@ export interface IpcDeps {
   services: AppServices;
   providers: ProviderService;
   agents: AgentService;
+  consultant: ConsultantService;
   runner: AgentRunner;
   changeSets: ChangeSetService;
   commands: CommandService;
@@ -96,7 +98,7 @@ function makeHandle(deps: IpcDeps) {
 
 export function registerIpc(deps: IpcDeps): void {
   const handle = makeHandle(deps);
-  const { services, providers, agents, runner, changeSets, commands, audit, commandRules, git, tasks, workspaceRules } = deps;
+  const { services, providers, agents, consultant, runner, changeSets, commands, audit, commandRules, git, tasks, workspaceRules } = deps;
 
   handle(IpcChannel.appInfo, z.tuple([]), (): AppInfo => ({
     name: app.getName(),
@@ -121,16 +123,18 @@ export function registerIpc(deps: IpcDeps): void {
   handle(IpcChannel.workspacesList, z.tuple([]), () => services.workspaces.list());
 
   // The folder path comes from the OS dialog in the main process, never from the renderer.
-  handle(IpcChannel.workspacesAddFromFolder, z.tuple([]), async (_args, event) => {
+  const chooseFolder = async (event: IpcMainInvokeEvent, title: string): Promise<string | null> => {
     const win = BrowserWindow.fromWebContents(event.sender);
     const options: Electron.OpenDialogOptions = {
-      title: 'Choose a project folder',
+      title,
       properties: ['openDirectory', 'createDirectory']
     };
     const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
-    const folder = result.filePaths[0];
-    if (result.canceled || !folder) return null;
-    return services.addWorkspace(folder);
+    return result.canceled ? null : (result.filePaths[0] ?? null);
+  };
+  handle(IpcChannel.workspacesAddFromFolder, z.tuple([]), async (_args, event) => {
+    const folder = await chooseFolder(event, 'Choose a project folder');
+    return folder && services.addWorkspace(folder);
   });
 
   handle(
@@ -236,6 +240,28 @@ export function registerIpc(deps: IpcDeps): void {
     runner.cancelWorkspace(workspaceId);
   });
   handle(IpcChannel.runsUsage, z.tuple([id]), ([workspaceId]) => runner.usage(workspaceId));
+
+  // ---- consultant (only the user's click here sets up a plan) ----
+  const chat = id.nullable();
+  handle(IpcChannel.consultantSettings, z.tuple([]), () => consultant.settings());
+  handle(IpcChannel.consultantSetSettings, z.tuple([z.object({ providerId: id, model: z.string().max(200) }).strict()]), ([settings]) =>
+    consultant.setSettings(settings)
+  );
+  handle(IpcChannel.consultantMessages, z.tuple([chat]), ([workspaceId]) => consultant.list(workspaceId));
+  handle(IpcChannel.consultantSend, z.tuple([chat, z.string().max(200_000)]), ([workspaceId, content]) => consultant.send(workspaceId, content));
+  handle(IpcChannel.consultantStop, z.tuple([chat]), ([workspaceId]) => consultant.stop(workspaceId));
+  handle(IpcChannel.consultantClear, z.tuple([chat]), ([workspaceId]) => consultant.clear(workspaceId));
+  const planChoices = z
+    .object({
+      rules: z.array(z.number().int().min(0)).max(100),
+      models: z.array(z.object({ department: z.string().max(200), agent: z.string().max(100), providerId: id, model: z.string().max(200) }).strict()).max(500)
+    })
+    .strict();
+  handle(IpcChannel.consultantApply, z.tuple([id, planChoices]), async ([messageId, choices], event) => {
+    if (!consultant.needsFolder(messageId)) return consultant.apply(messageId, choices);
+    const folder = await chooseFolder(event, 'Choose the project folder of the new company');
+    return folder && consultant.apply(messageId, choices, folder);
+  });
 
   // ---- company rules ----
   handle(IpcChannel.workspaceRulesList, z.tuple([id]), ([workspaceId]) => workspaceRules.list(workspaceId));

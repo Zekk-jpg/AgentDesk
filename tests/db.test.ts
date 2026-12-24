@@ -19,6 +19,7 @@ describe('migrations', () => {
       'audit_events',
       'change_sets',
       'command_rules',
+      'consultant_messages',
       'conversation_summaries',
       'conversations',
       'file_changes',

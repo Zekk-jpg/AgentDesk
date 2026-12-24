@@ -91,7 +91,7 @@ export function WorkspaceProviders({ workspace }: { workspace: Workspace }) {
 }
 
 /** `workspaceId` null adds a general provider. `onDone` gets the new provider, or null when cancelled. */
-export function NewProviderForm({ workspaceId, onDone }: { workspaceId: string | null; onDone(created: Provider | null): void }) {
+export function NewProviderForm({ workspaceId, onDone, cancel = true }: { workspaceId: string | null; onDone(created: Provider | null): void; cancel?: boolean }) {
   const [presetId, setPresetId] = useState(PRESETS[0]!.id);
   const preset = PRESETS.find((p) => p.id === presetId)!;
   const [name, setName] = useState(preset.label);
@@ -180,9 +180,11 @@ export function NewProviderForm({ workspaceId, onDone }: { workspaceId: string |
         <button type="submit" disabled={busy || !name.trim() || (preset.keyRequired && !apiKey.trim())}>
           Add provider
         </button>
-        <button type="button" className="secondary" onClick={() => onDone(null)}>
-          Cancel
-        </button>
+        {cancel && (
+          <button type="button" className="secondary" onClick={() => onDone(null)}>
+            Cancel
+          </button>
+        )}
       </div>
     </form>
   );

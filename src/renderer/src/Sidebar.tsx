@@ -10,12 +10,13 @@ interface SidebarProps {
   onSelect(selection: Selection): void;
   onAddWorkspace(): void;
   addError: string | null;
-  settingsOpen: boolean;
+  page: 'chat' | 'consultant' | 'settings';
   onOpenSettings(): void;
+  onOpenConsultant(): void;
 }
 
 export function Sidebar(props: SidebarProps) {
-  const { workspaces, selection, onSelect, onAddWorkspace, addError: error, settingsOpen, onOpenSettings } = props;
+  const { workspaces, selection, onSelect, onAddWorkspace, addError: error, page, onOpenSettings, onOpenConsultant } = props;
   const addWorkspace = onAddWorkspace;
 
   return (
@@ -35,13 +36,16 @@ export function Sidebar(props: SidebarProps) {
             key={ws.id}
             workspace={ws}
             expanded={ws.id === selection.workspaceId}
-            selectedConversationId={settingsOpen ? null : selection.conversationId}
+            selectedConversationId={page === 'chat' ? selection.conversationId : null}
             onSelect={onSelect}
           />
         ))}
       </div>
       <UpdateReady />
-      <button className={settingsOpen ? 'nav-item active' : 'nav-item'} onClick={onOpenSettings}>
+      <button className={page === 'consultant' ? 'nav-item active' : 'nav-item'} onClick={onOpenConsultant}>
+        Consultant
+      </button>
+      <button className={page === 'settings' ? 'nav-item active' : 'nav-item'} onClick={onOpenSettings}>
         Settings
       </button>
     </nav>

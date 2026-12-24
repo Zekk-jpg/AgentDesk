@@ -15,6 +15,7 @@ import { AuditLog } from './services/auditLog';
 import { CommandRules } from './services/commandRules';
 import { GitService } from './services/gitService';
 import { CommandService } from './services/commandService';
+import { ConsultantService } from './services/consultantService';
 import { LocalServerManager } from './services/localServers';
 import { ProviderService } from './services/providerService';
 import { TaskService } from './services/taskService';
@@ -96,6 +97,7 @@ function createMainWindow(): BrowserWindow {
 
 let db: Db | undefined;
 let runner: AgentRunner | undefined;
+let consultant: ConsultantService | undefined;
 let localServers: LocalServerManager | undefined;
 let commands: CommandService | undefined;
 let updates: UpdateService | undefined;
@@ -161,17 +163,28 @@ if (!app.requestSingleInstanceLock()) {
     const services = new AppServices(db, broadcast, {
       afterUserMessage: (message) => agentRunner.handleUserMessage(message),
       beforeConversationsRemoved: (ids) => agentRunner.cancelConversations(ids),
-      beforeWorkspaceRemoved: (id) =>
+      beforeWorkspaceRemoved: (id) => {
+        consultant?.stop(id);
         void providers
           .forgetWorkspace(id)
-          .catch((error: unknown) => console.error('[providers] removing a workspace\'s keys failed:', error))
+          .catch((error: unknown) => console.error('[providers] removing a workspace\'s keys failed:', error));
+      }
+    });
+    const workspaceRules = new WorkspaceRules(db, broadcast);
+    consultant = new ConsultantService(db, broadcast, {
+      services,
+      agents,
+      providers,
+      rules: workspaceRules,
+      tasks,
+      usage: (id) => agentRunner.usage(id)
     });
     updates = new UpdateService(db, broadcast, createUpdater(), {
       currentVersion: app.getVersion(),
       unsupportedReason: updateUnsupportedReason()
     });
     updates.start();
-    registerIpc({ dataDir, services, providers, agents, runner: agentRunner, changeSets, commands, audit, commandRules: new CommandRules(db, broadcast), git: new GitService(db, broadcast), tasks, workspaceRules: new WorkspaceRules(db, broadcast), updates, isTrustedUrl });
+    registerIpc({ dataDir, services, providers, agents, consultant, runner: agentRunner, changeSets, commands, audit, commandRules: new CommandRules(db, broadcast), git: new GitService(db, broadcast), tasks, workspaceRules, updates, isTrustedUrl });
     providers.importLegacyKeys().catch((error: unknown) => console.error('[providers] importing saved keys failed:', error));
 
     createMainWindow();
@@ -190,6 +203,7 @@ if (!app.requestSingleInstanceLock()) {
     // Replies still streaming are marked interrupted at the next start.
     updates?.stop();
     runner?.shutdown();
+    consultant?.shutdown();
     // Commands agents started stop with the app.
     commands?.shutdown();
     // Model servers AgentDesk started go with it; ones the user started keep running.

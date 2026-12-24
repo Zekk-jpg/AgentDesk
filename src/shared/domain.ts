@@ -122,6 +122,59 @@ export interface TokenUsage {
   outputTokens: number;
 }
 
+/** An agent as the consultant proposes it. */
+export interface PlanAgent {
+  name: string;
+  description: string;
+  instructions: string;
+  providerId: string;
+  model: string;
+  toolAccess: ToolAccess;
+  canRunCommands: boolean;
+}
+
+/** What the consultant proposes for a company. Nothing of it happens until the user sets it up. */
+export interface CompanyPlan {
+  summary: string;
+  /** The new company's name; null for changes to one that exists. */
+  companyName: string | null;
+  departments: { name: string; purpose: string; contact: string | null; agents: PlanAgent[] }[];
+  /** New agents in departments that exist. */
+  newAgents: { department: string; agent: PlanAgent }[];
+  changes: { department: string; agent: string; set: Partial<PlanAgent> }[];
+  removals: { department: string; agent: string }[];
+  renames: { department: string; name: string }[];
+  /** Who goes to whom for what; becomes part of the new agents' instructions. */
+  communication: { from: string; to: string; about: string }[];
+  rules: { text: string; department: string | null }[];
+}
+
+/** `replaced`: a newer plan took its place. */
+export type PlanStatus = 'pending' | 'applied' | 'replaced';
+
+export interface ConsultantMessage {
+  id: string;
+  /** The company it is about; null for one that doesn't exist yet. */
+  workspaceId: string | null;
+  /** `note`: from AgentDesk, such as that a plan was set up. */
+  role: 'user' | 'consultant' | 'note';
+  content: string;
+  status: MessageStatus;
+  error: string | null;
+  usage: TokenUsage | null;
+  plan: CompanyPlan | null;
+  planStatus: PlanStatus | null;
+  /** What it is doing right now, while it writes. */
+  activity: string | null;
+  createdAt: string;
+}
+
+/** The model behind the consultant, from a general provider. */
+export interface ConsultantSettings {
+  providerId: string | null;
+  model: string;
+}
+
 export interface Message {
   id: string;
   conversationId: string;
@@ -386,7 +439,11 @@ export type AppEvent =
   | { type: 'workspace_rules.changed'; workspaceId: string }
   /** A reply started or ended in the workspace. */
   | { type: 'activity.changed'; workspaceId: string }
-  | { type: 'git.changed'; workspaceId: string };
+  | { type: 'git.changed'; workspaceId: string }
+  /** A message of a chat with the consultant is new or changed. */
+  | { type: 'consultant.message'; message: ConsultantMessage }
+  /** The consultant's settings changed, or a chat was cleared or moved to its new company. */
+  | { type: 'consultant.changed' };
 
 export type GitChange = 'added' | 'modified' | 'deleted' | 'renamed' | 'untracked' | 'conflicted';
 

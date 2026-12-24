@@ -1,0 +1,518 @@
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import type { CompanyPlan, ConsultantMessage, ConsultantSettings, PlanAgent, Workspace } from '../../shared/domain';
+import { describeLimit, limitIn } from '../../shared/ruleLimit';
+import { errorText, useConsultantMessages, useConsultantSettings, useProviders } from './data';
+import { ACCESS_LABEL } from './DepartmentAgents';
+import { ModelPicker } from './ModelPicker';
+import { NewProviderForm } from './ProvidersSettings';
+
+/** Chats with the consultant, who proposes how to set up and change companies. */
+export function ConsultantView({
+  workspaces,
+  company,
+  onCompany,
+  onOpenWorkspace
+}: {
+  workspaces: Workspace[];
+  /** The company talked about; null for a new one. */
+  company: string | null;
+  onCompany(workspaceId: string | null): void;
+  onOpenWorkspace(workspaceId: string): void;
+}) {
+  const settings = useConsultantSettings();
+  const messages = useConsultantMessages(company);
+  const [editing, setEditing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const workspace = workspaces.find((w) => w.id === company) ?? null;
+  const ready = !!settings.data?.providerId;
+  const list = messages.data ?? [];
+  const busy = list.some((m) => m.status === 'streaming');
+
+  const run = async (action: () => Promise<unknown>) => {
+    setError(null);
+    try {
+      await action();
+    } catch (err) {
+      setError(errorText(err));
+    }
+  };
+  const clear = () => {
+    if (!window.confirm('Clear this chat with the consultant?\n\nWhat was set up stays as it is.')) return;
+    void run(() => window.agentDesk.consultant.clear(company));
+  };
+
+  return (
+    <div className="chat consultant">
+      <div className="chat-header">
+        <h2>Consultant</h2>
+        <select value={company ?? ''} onChange={(e) => onCompany(e.target.value || null)} aria-label="Company to talk about">
+          <option value="">New company</option>
+          {workspaces.map((w) => (
+            <option key={w.id} value={w.id}>
+              {w.name}
+            </option>
+          ))}
+        </select>
+        <div className="header-actions">
+          {ready && (
+            <button className="secondary small-btn" onClick={() => setEditing(!editing)} title="Choose another model for the consultant">
+              {settings.data!.model}
+            </button>
+          )}
+          {list.length > 0 && (
+            <button className="secondary small-btn" disabled={busy} onClick={clear}>
+              Clear chat
+            </button>
+          )}
+        </div>
+        {(error || settings.isError) && <p className="error small header-error">{error ?? errorText(settings.error)}</p>}
+      </div>
+      {settings.data && (!ready || editing) && <ConsultantSetup settings={settings.data} onDone={() => setEditing(false)} />}
+      {ready && (
+        <>
+          <Messages key={company ?? ''} messages={list} loaded={messages.isSuccess} workspace={workspace} onSetUp={onCompany} onOpenWorkspace={onOpenWorkspace} />
+          <Composer key={`c${company ?? ''}`} company={company} busy={busy} />
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Chooses the consultant's model, from a general provider. */
+function ConsultantSetup({ settings, onDone }: { settings: ConsultantSettings; onDone(): void }) {
+  const providers = useProviders();
+  const general = providers.data?.filter((p) => p.workspaceId === null) ?? [];
+  const [providerId, setProviderId] = useState(settings.providerId);
+  const [model, setModel] = useState(settings.model);
+  const [adding, setAdding] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const chosen = providerId ?? general[0]?.id ?? null;
+
+  if (!providers.data) return null;
+  const intro = 'The consultant helps you set up and run your companies: describe your project, and it proposes departments, agents and how they work together. You decide what is set up.';
+  if (adding || general.length === 0) {
+    return (
+      <div className="consultant-setup">
+        <p className="muted">{intro} It works for all your companies, so it uses a general provider.</p>
+        <NewProviderForm
+          workspaceId={null}
+          cancel={general.length > 0}
+          onDone={(created) => {
+            setAdding(false);
+            if (created) {
+              setProviderId(created.id);
+              setModel('');
+            }
+          }}
+        />
+      </div>
+    );
+  }
+  const save = async (event: FormEvent) => {
+    event.preventDefault();
+    setError(null);
+    try {
+      await window.agentDesk.consultant.setSettings({ providerId: chosen!, model });
+      onDone();
+    } catch (err) {
+      setError(errorText(err));
+    }
+  };
+  return (
+    <div className="consultant-setup">
+      <p className="muted">{intro}</p>
+      <form className="sub-form" onSubmit={save}>
+        <div className="form-grid">
+          <label>
+            Provider
+            <select
+              value={chosen ?? ''}
+              onChange={(e) => {
+                setProviderId(e.target.value);
+                setModel('');
+              }}
+            >
+              {general.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <ModelPicker providerId={chosen} value={model} onChange={setModel} onPick={setModel} />
+        </div>
+        <span className="muted small">
+          A strong model gives better advice. It gets this chat and the setup of the company you talk about (agents, rules, open tasks, token use), but not
+          your files, the chats in the departments or your API keys.
+        </span>
+        {error && <p className="error">{error}</p>}
+        <div className="form-actions">
+          <button type="submit" disabled={!chosen || !model.trim()}>
+            {settings.providerId ? 'Save' : 'Start'}
+          </button>
+          {settings.providerId && (
+            <button type="button" className="secondary" onClick={onDone}>
+              Cancel
+            </button>
+          )}
+          <button type="button" className="link-btn small" onClick={() => setAdding(true)}>
+            Add another general provider…
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function Messages({
+  messages,
+  loaded,
+  workspace,
+  onSetUp,
+  onOpenWorkspace
+}: {
+  messages: ConsultantMessage[];
+  loaded: boolean;
+  workspace: Workspace | null;
+  onSetUp(workspaceId: string): void;
+  onOpenWorkspace(workspaceId: string): void;
+}) {
+  const scroller = useRef<HTMLDivElement>(null);
+  const atBottom = useRef(true);
+  const last = messages.at(-1);
+  // Follow the chat only when the user is already at its end.
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (el && atBottom.current) el.scrollTop = el.scrollHeight;
+  }, [last?.id, last?.content.length, last?.status, last?.plan]);
+
+  return (
+    <div
+      className="messages"
+      ref={scroller}
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+      }}
+    >
+      {loaded && messages.length === 0 && (
+        <p className="muted empty-chat">
+          {workspace
+            ? `Ask about ${workspace.name}: what to change, which agents it needs, or how the departments should work together.`
+            : 'Describe the project you want to build. The consultant asks what it needs to know and then proposes a company for it.'}
+        </p>
+      )}
+      {messages.map((m) =>
+        m.role === 'note' ? (
+          <div className="msg msg-system small" key={m.id}>
+            {m.content}{' '}
+            {workspace && (
+              <button className="link-btn small" onClick={() => onOpenWorkspace(workspace.id)}>
+                Open {workspace.name}
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className={m.role === 'user' ? 'msg msg-user' : 'msg msg-agent'} key={m.id}>
+            <div className="msg-meta">
+              <span className="msg-author">{m.role === 'user' ? 'You' : 'Consultant'}</span>
+              <span>{new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+            </div>
+            <div className="msg-body">
+              {m.content}
+              {m.status === 'streaming' && !m.activity && <span className="cursor" aria-label="Writing" />}
+            </div>
+            {m.activity && <p className="muted small consultant-activity">{m.activity}</p>}
+            {m.status === 'cancelled' && <p className="muted small">Stopped.</p>}
+            {m.error && <p className="error small">{m.error}</p>}
+            {m.plan && <PlanCard message={m} plan={m.plan} workspace={workspace} onSetUp={onSetUp} />}
+            {m.usage && (
+              <p className="muted small msg-usage" title="Tokens used for this answer">
+                {m.usage.inputTokens.toLocaleString()} in · {m.usage.outputTokens.toLocaleString()} out
+              </p>
+            )}
+          </div>
+        )
+      )}
+    </div>
+  );
+}
+
+const agentKey = (department: string, agent: string) => `${department}\n${agent}`;
+
+/** A proposed plan. The user may choose other models and which rules to accept before setting it up. */
+function PlanCard({ message, plan, workspace, onSetUp }: { message: ConsultantMessage; plan: CompanyPlan; workspace: Workspace | null; onSetUp(workspaceId: string): void }) {
+  const [models, setModels] = useState<Record<string, { department: string; agent: string; providerId: string; model: string }>>({});
+  const [declined, setDeclined] = useState<number[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const providers = useProviders().data?.filter((p) => p.workspaceId === null || p.workspaceId === message.workspaceId) ?? [];
+  const providerName = (id: string) => providers.find((p) => p.id === id)?.name ?? 'removed provider';
+  const pending = message.planStatus === 'pending';
+  const open = pending && message.status !== 'streaming';
+
+  const setUp = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const made = await window.agentDesk.consultant.apply(message.id, {
+        rules: plan.rules.map((_, i) => i).filter((i) => !declined.includes(i)),
+        models: Object.values(models)
+      });
+      if (made) onSetUp(made.id);
+    } catch (err) {
+      setError(errorText(err));
+    }
+    setBusy(false);
+  };
+
+  const agent = (department: string, a: PlanAgent) => (
+    <PlanAgentRow
+      key={a.name}
+      agent={{ ...a, ...models[agentKey(department, a.name)] }}
+      providers={providers}
+      editable={open && !busy}
+      onModel={(providerId, model) => setModels((m) => ({ ...m, [agentKey(department, a.name)]: { department, agent: a.name, providerId, model } }))}
+    />
+  );
+
+  return (
+    <section className={pending ? 'plan' : 'plan plan-done'} aria-label="Proposed plan">
+      <header className="plan-head">
+        <strong>{plan.companyName ? `Plan for ${plan.companyName}` : `Changes to ${workspace?.name ?? 'the company'}`}</strong>
+        <span className="badge">{{ pending: 'Not set up yet', applied: 'Set up', replaced: 'Replaced by a newer plan' }[message.planStatus ?? 'pending']}</span>
+      </header>
+      <p>{plan.summary}</p>
+
+      {plan.departments.map((d) => (
+        <div className="plan-part" key={d.name}>
+          <h3>
+            #{d.name} <span className="muted small">{plan.companyName ? '' : 'new department'}</span>
+          </h3>
+          <p className="muted small">
+            {d.purpose}
+            {d.agents.length > 1 && ` @${d.contact ?? d.agents[0]!.name} answers other departments.`}
+          </p>
+          {d.agents.map((a) => agent(d.name, a))}
+        </div>
+      ))}
+      {plan.newAgents.map(({ department, agent: a }) => (
+        <div className="plan-part" key={agentKey(department, a.name)}>
+          <h3>
+            #{department} <span className="muted small">new agent</span>
+          </h3>
+          {agent(department, a)}
+        </div>
+      ))}
+      {(plan.changes.length > 0 || plan.removals.length > 0 || plan.renames.length > 0) && (
+        <div className="plan-part">
+          <h3>Changes</h3>
+          <ul>
+            {plan.renames.map((r) => (
+              <li key={r.department}>
+                Rename #{r.department} to #{r.name} (also in the agents' instructions)
+              </li>
+            ))}
+            {plan.changes.map(({ department, agent: name, set }) => (
+              <li key={agentKey(department, name)}>
+                Change @{name} in #{department}:{' '}
+                {[
+                  set.name && `name @${set.name}`,
+                  set.description !== undefined && `role "${set.description}"`,
+                  set.providerId && `provider ${providerName(set.providerId)}`,
+                  set.model && `model ${set.model}`,
+                  set.toolAccess && `tools: ${ACCESS_LABEL[set.toolAccess]}`,
+                  set.canRunCommands !== undefined && (set.canRunCommands ? 'can ask to run commands' : 'can no longer ask to run commands')
+                ]
+                  .filter(Boolean)
+                  .join(', ')}
+                {set.instructions !== undefined && <Instructions text={set.instructions} label="New instructions" />}
+              </li>
+            ))}
+            {plan.removals.map((r) => (
+              <li key={agentKey(r.department, r.agent)}>
+                Remove @{r.agent} from #{r.department} (its settings are deleted; its messages stay)
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {plan.communication.length > 0 && (
+        <div className="plan-part">
+          <h3>Working together</h3>
+          <ul>
+            {plan.communication.map((c, i) => (
+              <li key={i}>
+                #{c.from} → #{c.to}: {c.about}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {plan.rules.length > 0 && (
+        <div className="plan-part">
+          <h3>{message.planStatus === 'applied' ? 'Your rules' : 'Suggested rules'}</h3>
+          {plan.rules.map((r, i) => {
+            const limit = limitIn(r.text);
+            return (
+              <label className="check plan-rule" key={i}>
+                {message.planStatus !== 'applied' && (
+                  <input
+                    type="checkbox"
+                    disabled={!open || busy}
+                    checked={!declined.includes(i)}
+                    onChange={(e) => setDeclined((d) => (e.target.checked ? d.filter((x) => x !== i) : [...d, i]))}
+                  />
+                )}
+                <span>
+                  {r.text} <span className="muted small">{r.department ? `Only #${r.department}.` : 'All departments.'}</span>
+                  {limit && <span className="muted small"> {describeLimit(limit)}</span>}
+                </span>
+              </label>
+            );
+          })}
+          {pending && <p className="muted small">Only the ones you leave ticked become rules.</p>}
+        </div>
+      )}
+      {error && <p className="error">{error}</p>}
+      {pending && (
+        <div className="form-actions">
+          <button disabled={!open || busy} onClick={() => void setUp()}>
+            {message.workspaceId === null ? 'Choose folder and set up…' : 'Set up'}
+          </button>
+          <span className="muted small">Want something different? Tell the consultant.</span>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function Instructions({ text, label = 'Instructions' }: { text: string; label?: string }) {
+  return (
+    <details>
+      <summary className="small muted">{label}</summary>
+      <div className="plan-instructions small">{text || 'None.'}</div>
+    </details>
+  );
+}
+
+function PlanAgentRow({
+  agent,
+  providers,
+  editable,
+  onModel
+}: {
+  agent: PlanAgent;
+  providers: { id: string; name: string }[];
+  editable: boolean;
+  onModel(providerId: string, model: string): void;
+}) {
+  const [draft, setDraft] = useState<{ providerId: string; model: string } | null>(null);
+  return (
+    <div className="plan-agent">
+      <div>
+        <strong>@{agent.name}</strong> {agent.description}
+      </div>
+      <div className="muted small">
+        {agent.model} ({providers.find((p) => p.id === agent.providerId)?.name ?? 'removed provider'}) · {ACCESS_LABEL[agent.toolAccess]}
+        {agent.canRunCommands && ' · can ask to run commands'}
+        {editable && !draft && (
+          <>
+            {' '}
+            <button className="link-btn small" onClick={() => setDraft({ providerId: agent.providerId, model: agent.model })}>
+              Change model
+            </button>
+          </>
+        )}
+      </div>
+      {editable && draft && (
+        <form
+          className="sub-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            onModel(draft.providerId, draft.model.trim());
+            setDraft(null);
+          }}
+        >
+          <div className="form-grid">
+            <label>
+              Provider
+              <select value={draft.providerId} onChange={(e) => setDraft({ providerId: e.target.value, model: '' })}>
+                {providers.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <ModelPicker
+              providerId={draft.providerId}
+              value={draft.model}
+              onChange={(model) => setDraft({ ...draft, model })}
+              onPick={(model) => setDraft({ ...draft, model })}
+            />
+          </div>
+          <div className="form-actions">
+            <button type="submit" disabled={!draft.model.trim()}>
+              Use this model
+            </button>
+            <button type="button" className="secondary" onClick={() => setDraft(null)}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+      <Instructions text={agent.instructions} />
+    </div>
+  );
+}
+
+function Composer({ company, busy }: { company: string | null; busy: boolean }) {
+  const [text, setText] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => input.current?.focus(), []);
+
+  const send = async () => {
+    if (!text.trim() || busy) return;
+    setError(null);
+    try {
+      await window.agentDesk.consultant.send(company, text);
+      setText('');
+    } catch (err) {
+      setError(errorText(err));
+    }
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      void send();
+    }
+  };
+
+  return (
+    <div className="composer">
+      {error && <p className="error small">{error}</p>}
+      <div className="composer-row">
+        <textarea
+          ref={input}
+          rows={3}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={onKeyDown}
+          placeholder="Write to the consultant (Enter to send, Shift+Enter for a new line)"
+          aria-label="Message to the consultant"
+        />
+        {busy ? (
+          <button className="secondary" onClick={() => window.agentDesk.consultant.stop(company).catch((err: unknown) => setError(errorText(err)))}>
+            Stop
+          </button>
+        ) : (
+          <button disabled={!text.trim()} onClick={() => void send()}>
+            Send
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}

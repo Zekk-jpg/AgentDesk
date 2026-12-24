@@ -7,7 +7,7 @@ import {
   type QueryClient
 } from '@tanstack/react-query';
 import type { AuditPage, MessagePage } from '../../shared/api';
-import type { AppEvent, AuditCategory, Conversation, LiveCommand, LocalServerStatus, Message, ToolStep, Workspace } from '../../shared/domain';
+import type { AppEvent, AuditCategory, ConsultantMessage, Conversation, LiveCommand, LocalServerStatus, Message, ToolStep, Workspace } from '../../shared/domain';
 
 const api = () => window.agentDesk;
 
@@ -29,6 +29,8 @@ export const keys = {
   updates: ['updates'] as const,
   commandRules: (workspaceId: string) => ['command-rules', workspaceId] as const,
   workspaceRules: (workspaceId: string) => ['workspace-rules', workspaceId] as const,
+  consultantSettings: ['consultant', 'settings'] as const,
+  consultantMessages: (workspaceId: string | null) => ['consultant', 'messages', workspaceId ?? '-'] as const,
   active: (workspaceId: string) => ['active', workspaceId] as const,
   usage: (workspaceId: string) => ['usage', workspaceId] as const,
   audit: (workspaceId: string | null, category: AuditCategory | null) => ['audit', workspaceId ?? '*', category ?? '*'] as const
@@ -131,6 +133,13 @@ export const useCommandRules = (workspaceId: string) =>
 /** The rules every agent of a workspace gets. */
 export const useWorkspaceRules = (workspaceId: string) =>
   useQuery({ queryKey: keys.workspaceRules(workspaceId), queryFn: () => api().workspaceRules.list(workspaceId) });
+
+export const useConsultantSettings = () =>
+  useQuery({ queryKey: keys.consultantSettings, queryFn: () => api().consultant.settings() });
+
+/** The chat with the consultant about a workspace, or (null) about a new company. */
+export const useConsultantMessages = (workspaceId: string | null) =>
+  useQuery({ queryKey: keys.consultantMessages(workspaceId), queryFn: () => api().consultant.messages(workspaceId) });
 
 /** Replies in progress in any of a workspace's departments. */
 export const useActiveReplies = (workspaceId: string) =>
@@ -235,6 +244,16 @@ function applyEvent(client: QueryClient, event: AppEvent): void {
     case 'workspace_rules.changed':
       void client.invalidateQueries({ queryKey: keys.workspaceRules(event.workspaceId) });
       break;
+    case 'consultant.message':
+      client.setQueryData<ConsultantMessage[]>(keys.consultantMessages(event.message.workspaceId), (list) =>
+        list?.some((m) => m.id === event.message.id)
+          ? list.map((m) => (m.id === event.message.id ? event.message : m))
+          : list && [...list, event.message]
+      );
+      break;
+    case 'consultant.changed':
+      void client.invalidateQueries({ queryKey: ['consultant'] });
+      break;
     case 'activity.changed':
       void client.invalidateQueries({ queryKey: keys.active(event.workspaceId) });
       void client.invalidateQueries({ queryKey: keys.usage(event.workspaceId) });
@@ -268,6 +287,7 @@ function applyEvent(client: QueryClient, event: AppEvent): void {
       break;
     case 'providers.changed':
       void client.invalidateQueries({ queryKey: keys.servers });
+      void client.invalidateQueries({ queryKey: keys.consultantSettings });
       void client.invalidateQueries({ queryKey: keys.providers });
       break;
     case 'agents.changed':
