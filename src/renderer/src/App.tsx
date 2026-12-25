@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { AppEvent } from '../../shared/domain';
 import { ChatView } from './ChatView';
 import { ConsultantView } from './ConsultantView';
-import { useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { cacheWorkspace, errorText, useAppEvents, useConversations, useWorkspaces } from './data';
 import { RightPanel, type PanelTab } from './RightPanel';
 import { SettingsView } from './SettingsView';
@@ -153,6 +153,27 @@ function EmptyState({ hasWorkspaces, onAddWorkspace, onConsult }: { hasWorkspace
         </button>
         , who proposes departments and agents for it.
       </p>
+      {!hasWorkspaces && <ImportInstalled />}
+    </div>
+  );
+}
+
+/** Offered in a Microsoft Store copy when AgentDesk was also installed from GitHub. */
+function ImportInstalled() {
+  const available = useQuery({ queryKey: ['can-import'], queryFn: () => window.agentDesk.app.canImport() });
+  const bring = useMutation({ mutationFn: () => window.agentDesk.app.importInstalled() });
+  if (!available.data) return null;
+  return (
+    <div className="import-card">
+      <strong>AgentDesk is already on this computer</strong>
+      <p className="muted small">
+        Bring over its workspaces, chats, agents, rules, settings and API keys. They replace what is set up in this copy. The installed copy
+        keeps its own data, and from then on the two are separate.
+      </p>
+      <button disabled={bring.isPending || bring.isSuccess} onClick={() => bring.mutate()}>
+        {bring.isPending || bring.isSuccess ? 'Restarting…' : 'Bring over and restart'}
+      </button>
+      {bring.error && <p className="error small">{errorText(bring.error)}</p>}
     </div>
   );
 }

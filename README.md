@@ -96,7 +96,9 @@ certificate; without the Store's signature it can't be installed. In the Store t
 
 The Store refuses versions that start with 0, so the package's version has one added to its first
 part (0.6.0 is 1.6.0.0). Store copies are updated by the Store and keep their data apart from
-installed copies; Windows deletes it when the app is removed.
+installed copies; Windows deletes it when the app is removed. A Store copy without workspaces offers
+to bring over an installed copy's data. To try that with any build, set `AGENTDESK_IMPORT_DIR` to a
+copy's data folder and `AGENTDESK_DATA_DIR` to a new one.
 
 Releases go to the GitHub repository named under `publish` in `electron-builder.yml`;
 change it there if the repository is elsewhere. Updates need that repository (or at least

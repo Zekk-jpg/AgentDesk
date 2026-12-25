@@ -10,6 +10,7 @@ import type { AuditLog } from './services/auditLog';
 import type { CommandRules } from './services/commandRules';
 import type { GitService } from './services/gitService';
 import type { CommandService } from './services/commandService';
+import { hasData, prepareImport } from './services/dataImport';
 import type { ConsultantService } from './services/consultantService';
 import { UserError } from './services/errors';
 import type { ProviderService } from './services/providerService';
@@ -19,6 +20,8 @@ import type { UpdateService } from './services/updateService';
 
 export interface IpcDeps {
   dataDir: string;
+  /** Another copy's data folder this copy may bring over; null if there is none to look for. */
+  installedDataDir: string | null;
   services: AppServices;
   providers: ProviderService;
   agents: AgentService;
@@ -112,6 +115,16 @@ export function registerIpc(deps: IpcDeps): void {
     },
     dataDir: deps.dataDir
   }));
+  // Only while this copy has no workspaces, so that no work in it is replaced.
+  const canImport = () => deps.installedDataDir !== null && services.workspaces.list().length === 0 && hasData(deps.installedDataDir);
+  handle(IpcChannel.appCanImport, z.tuple([]), canImport);
+  handle(IpcChannel.appImport, z.tuple([]), () => {
+    if (!deps.installedDataDir || !canImport()) throw new UserError("The installed copy's data can only be brought over while there are no workspaces here.");
+    prepareImport(deps.installedDataDir, deps.dataDir);
+    // The data is put in place at the start, before anything reads it.
+    app.relaunch();
+    app.quit();
+  });
 
   // ---- updates ----
   handle(IpcChannel.updatesStatus, z.tuple([]), () => deps.updates.status());

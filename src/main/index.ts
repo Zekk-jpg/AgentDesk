@@ -1,4 +1,4 @@
-import { app, BrowserWindow, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, dialog, safeStorage, shell } from 'electron';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { EVENT_CHANNEL } from '../shared/api';
@@ -15,6 +15,7 @@ import { AuditLog } from './services/auditLog';
 import { CommandRules } from './services/commandRules';
 import { GitService } from './services/gitService';
 import { CommandService } from './services/commandService';
+import { applyImport } from './services/dataImport';
 import { ConsultantService } from './services/consultantService';
 import { LocalServerManager } from './services/localServers';
 import { ProviderService } from './services/providerService';
@@ -27,6 +28,10 @@ import { WorkspaceRules } from './services/workspaceRules';
 const isDev = !app.isPackaged;
 const devServerUrl = isDev ? process.env.ELECTRON_RENDERER_URL : undefined;
 const rendererIndex = path.join(__dirname, '../renderer/index.html');
+
+// Where an installed copy keeps its data, for a Store copy to bring over; read before our own folder is
+// set below. AGENTDESK_IMPORT_DIR stands in for it in tests of any build.
+const installedDataDir = process.env.AGENTDESK_IMPORT_DIR ? path.resolve(process.env.AGENTDESK_IMPORT_DIR) : process.windowsStore ? app.getPath('userData') : null;
 
 // AGENTDESK_DATA_DIR lets you run a throwaway profile, e.g. for manual testing.
 if (process.env.AGENTDESK_DATA_DIR) app.setPath('userData', path.resolve(process.env.AGENTDESK_DATA_DIR));
@@ -138,6 +143,16 @@ if (!app.requestSingleInstanceLock()) {
     }
   });
 
+  // Before Electron reads "Local State" (with the key that opens the API keys) and we open the database.
+  let imported = false;
+  try {
+    imported = applyImport(app.getPath('userData'));
+  } catch (error) {
+    console.error('[import] putting the data in place failed:', error);
+    dialog.showErrorBox('AgentDesk', "The installed copy's data could not be put in place yet. Nothing was deleted. Close AgentDesk and start it again to continue.");
+    app.exit(1);
+  }
+
   // Windows groups taskbar buttons and notifications by this id; it matches the installer's.
   // Store copies have an id of their own, which Windows sets.
   if (process.platform === 'win32' && !process.windowsStore) app.setAppUserModelId('com.agentdesk.app');
@@ -147,6 +162,7 @@ if (!app.requestSingleInstanceLock()) {
     db = openDatabase(dataDir);
     const secrets = new SecretStore(path.join(dataDir, 'secrets.json'), electronEncryptor);
     const audit = new AuditLog(db, broadcast);
+    if (imported) audit.record({ category: 'workspaces', action: 'data.imported', actor: 'user', summary: "Brought over the installed copy's data" });
     localServers = new LocalServerManager(broadcast, {
       onStart: (target) =>
         audit.record({
@@ -189,7 +205,7 @@ if (!app.requestSingleInstanceLock()) {
       unsupportedReason: updateUnsupportedReason()
     });
     updates.start();
-    registerIpc({ dataDir, services, providers, agents, consultant, runner: agentRunner, changeSets, commands, audit, commandRules: new CommandRules(db, broadcast), git: new GitService(db, broadcast), tasks, workspaceRules, updates, isTrustedUrl });
+    registerIpc({ dataDir, installedDataDir, services, providers, agents, consultant, runner: agentRunner, changeSets, commands, audit, commandRules: new CommandRules(db, broadcast), git: new GitService(db, broadcast), tasks, workspaceRules, updates, isTrustedUrl });
     providers.importLegacyKeys().catch((error: unknown) => console.error('[providers] importing saved keys failed:', error));
 
     createMainWindow();

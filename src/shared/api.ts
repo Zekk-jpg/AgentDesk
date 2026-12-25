@@ -112,6 +112,10 @@ export interface TaskInput {
 export interface AgentDeskApi {
   app: {
     info(): Promise<AppInfo>;
+    /** Whether a Store copy without workspaces can bring over an installed copy's data. */
+    canImport(): Promise<boolean>;
+    /** Copies the installed copy's data here in place of this copy's own, and restarts the app. */
+    importInstalled(): Promise<void>;
   };
   /** New versions of AgentDesk. */
   updates: {
@@ -282,6 +286,8 @@ export interface AgentDeskApi {
 
 export const IpcChannel = {
   appInfo: 'app:info',
+  appCanImport: 'app:can-import',
+  appImport: 'app:import',
   updatesStatus: 'updates:status',
   updatesCheck: 'updates:check',
   updatesSetAutoCheck: 'updates:set-auto-check',

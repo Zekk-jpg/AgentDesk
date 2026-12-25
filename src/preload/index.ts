@@ -7,7 +7,9 @@ const invoke = (channel: IpcChannel, ...args: unknown[]) => ipcRenderer.invoke(c
 
 const api: AgentDeskApi = {
   app: {
-    info: () => invoke(IpcChannel.appInfo)
+    info: () => invoke(IpcChannel.appInfo),
+    canImport: () => invoke(IpcChannel.appCanImport),
+    importInstalled: () => invoke(IpcChannel.appImport)
   },
   updates: {
     status: () => invoke(IpcChannel.updatesStatus),

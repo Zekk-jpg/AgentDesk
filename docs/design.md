@@ -175,7 +175,11 @@ Each phase ends with something that runs, with tests. Done: phases 1 to 6.
      signs the package itself. Store copies (`process.windowsStore`) don't use
      electron-updater. Their data is in the package's own `LocalState` folder, never in the
      installed copy's: Windows redirects only new files in AppData, so both copies would open
-     one database with different write-ahead logs. The package version is the app's with one
+     one database with different write-ahead logs. While a Store copy has no workspaces, it
+     offers to bring over the installed copy's data (`dataImport.ts`): the database, the
+     encrypted keys and Electron's `Local State`, which holds the key that opens them. They are
+     copied and checked, then put in place at the next start, before anything reads them; the
+     installed copy is only read and must be closed. After that the two copies are separate. The package version is the app's with one
      added to the first part. Store policy 11.16 asks for a way to report AI content: "Report
      AI content" in a message's menu and under About opens a GitHub issue, with nothing of the
      user's in it. Open: a run as an installed package, and whether the Store accepts an

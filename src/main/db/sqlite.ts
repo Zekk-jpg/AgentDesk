@@ -9,8 +9,14 @@ export type Db = DatabaseSync;
 
 export function openSqlite(location: string): Db {
   const db = new DatabaseSync(location);
-  db.exec('PRAGMA foreign_keys = ON');
-  if (location !== ':memory:') db.exec('PRAGMA journal_mode = WAL');
+  try {
+    db.exec('PRAGMA foreign_keys = ON');
+    if (location !== ':memory:') db.exec('PRAGMA journal_mode = WAL');
+  } catch (error) {
+    // Not a database, for example: don't keep the file open.
+    db.close();
+    throw error;
+  }
   return db;
 }
 
