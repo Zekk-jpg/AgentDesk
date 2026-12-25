@@ -24,18 +24,7 @@ All team members use multi-factor authentication for GitHub.
 
 ## Privacy policy
 
-AgentDesk doesn't collect or send any usage data, analytics or crash reports. It sends data
-over the network only:
-
-- to the AI model providers you set up yourself (for example Anthropic, OpenAI, OpenRouter or a
-  model server on your own computer), with the conversation content needed for each request.
-  What those providers do with it is governed by their own terms;
-- to GitHub, to check for and download new versions of AgentDesk. Automatic checks can be
-  turned off in Settings → About → Updates ("Check automatically");
-- when you open a link, which opens in your web browser.
-
-Your conversations, projects and settings are stored only on your computer. API keys are kept
-encrypted with the operating system's credential protection.
+See [PRIVACY.md](PRIVACY.md).
 
 ## Installing and removing
 

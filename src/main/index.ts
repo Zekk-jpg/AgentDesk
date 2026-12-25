@@ -18,6 +18,7 @@ import { CommandService } from './services/commandService';
 import { ConsultantService } from './services/consultantService';
 import { LocalServerManager } from './services/localServers';
 import { ProviderService } from './services/providerService';
+import { storeDataDir } from './services/storePackage';
 import { TaskService } from './services/taskService';
 import { UpdateService, type Updater } from './services/updateService';
 import type { EventSink } from './services/events';
@@ -29,6 +30,8 @@ const rendererIndex = path.join(__dirname, '../renderer/index.html');
 
 // AGENTDESK_DATA_DIR lets you run a throwaway profile, e.g. for manual testing.
 if (process.env.AGENTDESK_DATA_DIR) app.setPath('userData', path.resolve(process.env.AGENTDESK_DATA_DIR));
+// A Microsoft Store copy never shares its data with an installed copy (see storeDataDir).
+else if (process.windowsStore) app.setPath('userData', storeDataDir(process.execPath, process.env.LOCALAPPDATA) ?? `${app.getPath('userData')} Store`);
 
 const electronEncryptor: Encryptor = {
   isAvailable: () => safeStorage.isAsyncEncryptionAvailable(),
@@ -105,6 +108,7 @@ let updates: UpdateService | undefined;
 /** Why this copy can't update itself, or null if it can. */
 function updateUnsupportedReason(): string | null {
   if (process.env.AGENTDESK_UPDATE_URL) return null; // a test feed works for any build
+  if (process.windowsStore) return 'This copy is updated by the Microsoft Store.';
   if (!app.isPackaged) return 'Updates work only in installed copies of AgentDesk.';
   if (process.platform === 'linux' && !process.env.APPIMAGE) return 'This copy is updated by your package manager.';
   return null;
@@ -135,7 +139,8 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   // Windows groups taskbar buttons and notifications by this id; it matches the installer's.
-  if (process.platform === 'win32') app.setAppUserModelId('com.agentdesk.app');
+  // Store copies have an id of their own, which Windows sets.
+  if (process.platform === 'win32' && !process.windowsStore) app.setAppUserModelId('com.agentdesk.app');
 
   void app.whenReady().then(() => {
     const dataDir = app.getPath('userData');

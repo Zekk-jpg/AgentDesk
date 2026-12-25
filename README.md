@@ -28,6 +28,7 @@ The first run downloads the Electron binary automatically.
 | `npm run typecheck` | Typecheck main/preload and renderer |
 | `npm test` | Run unit tests (Vitest) |
 | `npm run dist:win` / `dist:mac` / `dist:linux` | Build installers into `release/` |
+| `npm run dist:store` | Build the Microsoft Store package into `release/store/` |
 | `npm run dist:dir` | Build an unpacked app into `release/` (quick check of packaging) |
 | `npm run icons` | Render `build/icon.svg` to the PNG icons |
 
@@ -81,6 +82,22 @@ A certificate of your own works too: secrets `WIN_CSC_LINK` (a `.pfx` file, base
 `APPLE_API_KEY_P8` (the `.p8` file's text), `APPLE_API_KEY_ID` and `APPLE_API_ISSUER` (an App
 Store Connect API key).
 
+**Microsoft Store.** `npm run dist:store` (on Windows, with the
+Windows SDK installed) builds `release/store/AgentDesk-<version>-store-x64.appx`
+from [`electron-builder.store.yml`](electron-builder.store.yml). The Store signs it, so it needs no
+certificate; without the Store's signature it can't be installed. In the Store the app is called
+**AgentDesk Studio**, because "AgentDesk" was taken. For a submission:
+
+1. Upload the package under the product AgentDesk Studio in Partner Center (type MSIX or PWA app).
+2. Give [PRIVACY.md](PRIVACY.md) as the privacy policy, say in the description and the submission
+   notes that the app shows live AI-generated content, and explain `runFullTrust`: agents work on
+   files in folders the user chooses and run commands the user allows.
+3. The testers need a way to try the app, such as a test key with a small spending limit.
+
+The Store refuses versions that start with 0, so the package's version has one added to its first
+part (0.6.0 is 1.6.0.0). Store copies are updated by the Store and keep their data apart from
+installed copies; Windows deletes it when the app is removed.
+
 Releases go to the GitHub repository named under `publish` in `electron-builder.yml`;
 change it there if the repository is elsewhere. Updates need that repository (or at least
 its releases) to be public.
@@ -116,8 +133,10 @@ src/
   preload/index.ts     sandboxed bridge: exposes window.agentDesk
   renderer/            React UI (no Node access); data via TanStack Query + events
 tests/                 Vitest unit tests (run in plain Node, no Electron)
+PRIVACY.md             privacy policy
 docs/design.md         architecture, decisions and the phase plan
-build/                 icon source and installer resources (electron-builder)
+docs/store-listing.md  texts for the Microsoft Store submission
+build/                 icon source, Store logos and installer resources (electron-builder)
 resources/icon.png     window icon
 scripts/               build helpers (icon rendering, update checksums after signing)
 .signpath/             SignPath artifact configurations (not in use; see Signing)

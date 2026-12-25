@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent } from 'react';
 import type { Agent, AttachmentInfo, CommandDecision, Conversation, LiveCommand, Message, ToolStep, Workspace } from '../../shared/domain';
+import { REPORT_AI_CONTENT_URL } from '../../shared/links';
 import { RuleForm } from './CompanyRules';
 import { AgentsBar } from './DepartmentAgents';
 import { errorText, useChangeSets, useImageUrl, useLiveCommands, useMembers, useMessages, useRunSteps, useConversations, useSummary, useWorkspaceRules } from './data';
@@ -278,7 +279,7 @@ function MessageItem({
             </button>
           </>
         )}
-        {!streaming && <MessageMenu onMakeRule={() => setMakingRule(true)} />}
+        {!streaming && <MessageMenu onMakeRule={() => setMakingRule(true)} reportable={message.authorKind === 'agent'} />}
       </div>
       {steps.length > 0 && <ToolSteps steps={steps} live={streaming} />}
       {command && <CommandCard command={command} />}
@@ -317,7 +318,7 @@ function MessageItem({
 }
 
 /** What can be done with a message. */
-function MessageMenu({ onMakeRule }: { onMakeRule(): void }) {
+function MessageMenu({ onMakeRule, reportable }: { onMakeRule(): void; reportable: boolean }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
 
@@ -347,6 +348,17 @@ function MessageMenu({ onMakeRule }: { onMakeRule(): void }) {
           >
             Make a rule
           </button>
+          {reportable && (
+            <button
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                window.open(REPORT_AI_CONTENT_URL);
+              }}
+            >
+              Report AI content…
+            </button>
+          )}
         </div>
       )}
     </div>

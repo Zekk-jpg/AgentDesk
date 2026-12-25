@@ -1698,6 +1698,9 @@ p.git-bar {
   box-shadow: 0 4px 16px rgb(0 0 0 / 35%);
 }
 .menu button {
+  display: block;
+  width: 100%;
+  text-align: left;
   padding: 6px 12px;
   border: none;
   background: none;

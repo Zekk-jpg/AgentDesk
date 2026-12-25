@@ -18,6 +18,7 @@
     "test": "vitest run",
     "icons": "electron scripts/render-icon.cjs",
     "dist:win": "npm run build && electron-builder --win --publish never",
+    "dist:store": "npm run build && node scripts/build-store.cjs",
     "dist:mac": "npm run build && electron-builder --mac --publish never",
     "dist:linux": "npm run build && electron-builder --linux --publish never",
     "dist:dir": "npm run build && electron-builder --dir --publish never"

@@ -1,0 +1,23 @@
+# The Microsoft Store package (npm run dist:store). See "Microsoft Store" in README.md.
+extends: ./electron-builder.yml
+directories:
+  output: release/store
+publish: null # the Store delivers updates
+appxManifestCreated: ./scripts/store-manifest.cjs
+win:
+  target:
+    - target: appx
+      arch: [x64]
+appx:
+  # From Partner Center (Product identity); the Store refuses a package with other values.
+  # They are public, not secrets.
+  identityName: byVibe.AgentDeskStudio
+  publisher: CN=98B80E0B-1C4B-412E-8F93-C96C080AF643
+  publisherDisplayName: by Vibe
+  applicationId: AgentDesk
+  displayName: AgentDesk Studio # the name reserved in the Store; "AgentDesk" was taken
+  backgroundColor: transparent
+  languages: [en-US]
+  minVersion: 10.0.19041.0
+  maxVersionTested: 10.0.26100.0
+  artifactName: ${productName}-${version}-store-${arch}.${ext}

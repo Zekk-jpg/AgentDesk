@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { AppInfo } from '../../shared/api';
 import type { UpdateState } from '../../shared/domain';
+import { PRIVACY_URL, REPORT_AI_CONTENT_URL } from '../../shared/links';
 import { errorText, useUpdates } from './data';
 import { ActivityLog } from './ActivityLog';
 import { SpareAgents } from './DepartmentAgents';
@@ -56,6 +57,16 @@ function SystemInfo() {
         </dl>
       )}
       <Updates />
+      <p className="small muted">
+        Agents' replies are written by AI models and can be wrong.{' '}
+        <a href={REPORT_AI_CONTENT_URL} target="_blank" rel="noreferrer">
+          Report AI content
+        </a>{' '}
+        ·{' '}
+        <a href={PRIVACY_URL} target="_blank" rel="noreferrer">
+          Privacy policy
+        </a>
+      </p>
     </div>
   );
 }

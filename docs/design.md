@@ -171,6 +171,16 @@ Each phase ends with something that runs, with tests. Done: phases 1 to 6.
      also needs the uninstaller and Electron's DLLs signed; to be tested with the first
      test-signed build.
 
+   - Microsoft Store (after 0.6.0): a second way to get AgentDesk on Windows, because the Store
+     signs the package itself. Store copies (`process.windowsStore`) don't use
+     electron-updater. Their data is in the package's own `LocalState` folder, never in the
+     installed copy's: Windows redirects only new files in AppData, so both copies would open
+     one database with different write-ahead logs. The package version is the app's with one
+     added to the first part. Store policy 11.16 asks for a way to report AI content: "Report
+     AI content" in a message's menu and under About opens a GitHub issue, with nothing of the
+     user's in it. Open: a run as an installed package, and whether the Store accepts an
+     individual account although cloud models need API keys (policy 10.8.3).
+
 ### After phase 6: departments and workspace providers
 
 - Conversations are called departments in the UI. The code, the database and the IPC API keep
