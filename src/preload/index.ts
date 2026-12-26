@@ -71,7 +71,9 @@ const api: AgentDeskApi = {
     send: (workspaceId, content) => invoke(IpcChannel.consultantSend, workspaceId, content),
     stop: (workspaceId) => invoke(IpcChannel.consultantStop, workspaceId),
     clear: (workspaceId) => invoke(IpcChannel.consultantClear, workspaceId),
-    apply: (messageId, choices) => invoke(IpcChannel.consultantApply, messageId, choices)
+    review: (messageId, review) => invoke(IpcChannel.consultantReview, messageId, review),
+    revise: (messageId) => invoke(IpcChannel.consultantRevise, messageId),
+    apply: (messageId) => invoke(IpcChannel.consultantApply, messageId)
   },
   workspaceRules: {
     list: (workspaceId) => invoke(IpcChannel.workspaceRulesList, workspaceId),

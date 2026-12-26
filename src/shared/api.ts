@@ -18,6 +18,7 @@ import type {
   CommandDecision,
   ConsultantMessage,
   ConsultantSettings,
+  PlanReview,
   GitCommitResult,
   GitStatus,
   GitSyncResult,
@@ -217,12 +218,15 @@ export interface AgentDeskApi {
     stop(workspaceId: string | null): Promise<void>;
     /** Deletes the chat; what was set up stays. */
     clear(workspaceId: string | null): Promise<void>;
+    /** Keeps what the user decided about the parts, rules and models of a message's plan. */
+    review(messageId: string, review: PlanReview): Promise<ConsultantMessage>;
+    /** Asks for a new plan that keeps the accepted parts and does without the declined ones. */
+    revise(messageId: string): Promise<ConsultantMessage>;
     /**
-     * Sets up the plan of a message: with the rules (by index) the user accepts, and other
-     * models where they chose one. For a new company it opens a folder picker first; resolves to
-     * null if the user cancels that.
+     * Sets up the plan of a message as the user reviewed it; every part must be accepted. For a
+     * new company it opens a folder picker first; resolves to null if the user cancels that.
      */
-    apply(messageId: string, choices: { rules: number[]; models: { department: string; agent: string; providerId: string; model: string }[] }): Promise<Workspace | null>;
+    apply(messageId: string): Promise<Workspace | null>;
   };
   /** Standing rules every agent of a workspace gets with every reply. */
   workspaceRules: {
@@ -333,6 +337,8 @@ export const IpcChannel = {
   consultantSend: 'consultant:send',
   consultantStop: 'consultant:stop',
   consultantClear: 'consultant:clear',
+  consultantReview: 'consultant:review',
+  consultantRevise: 'consultant:revise',
   consultantApply: 'consultant:apply',
   workspaceRulesList: 'workspace-rules:list',
   workspaceRulesAdd: 'workspace-rules:add',

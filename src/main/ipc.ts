@@ -264,16 +264,19 @@ export function registerIpc(deps: IpcDeps): void {
   handle(IpcChannel.consultantSend, z.tuple([chat, z.string().max(200_000)]), ([workspaceId, content]) => consultant.send(workspaceId, content));
   handle(IpcChannel.consultantStop, z.tuple([chat]), ([workspaceId]) => consultant.stop(workspaceId));
   handle(IpcChannel.consultantClear, z.tuple([chat]), ([workspaceId]) => consultant.clear(workspaceId));
-  const planChoices = z
+  const planReview = z
     .object({
-      rules: z.array(z.number().int().min(0)).max(100),
+      parts: z.record(z.string().max(40), z.enum(['accepted', 'declined'])).refine((p) => Object.keys(p).length <= 1000),
+      declinedRules: z.array(z.number().int().min(0)).max(100),
       models: z.array(z.object({ department: z.string().max(200), agent: z.string().max(100), providerId: id, model: z.string().max(200) }).strict()).max(500)
     })
     .strict();
-  handle(IpcChannel.consultantApply, z.tuple([id, planChoices]), async ([messageId, choices], event) => {
-    if (!consultant.needsFolder(messageId)) return consultant.apply(messageId, choices);
+  handle(IpcChannel.consultantReview, z.tuple([id, planReview]), ([messageId, review]) => consultant.review(messageId, review));
+  handle(IpcChannel.consultantRevise, z.tuple([id]), ([messageId]) => consultant.revise(messageId));
+  handle(IpcChannel.consultantApply, z.tuple([id]), async ([messageId], event) => {
+    if (!consultant.needsFolder(messageId)) return consultant.apply(messageId);
     const folder = await chooseFolder(event, 'Choose the project folder of the new company');
-    return folder && consultant.apply(messageId, choices, folder);
+    return folder && consultant.apply(messageId, folder);
   });
 
   // ---- company rules ----

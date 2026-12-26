@@ -131,6 +131,20 @@ export interface PlanAgent {
   model: string;
   toolAccess: ToolAccess;
   canRunCommands: boolean;
+  /** Why the company needs it; missing in plans from before 0.7. */
+  reason?: string;
+}
+
+export type PlanDecision = 'accepted' | 'declined';
+
+/** What the user decided about a plan that isn't set up yet. */
+export interface PlanReview {
+  /** By part key (see planParts); a part that isn't here is still open. */
+  parts: Record<string, PlanDecision>;
+  /** Indexes of the rules they don't want. */
+  declinedRules: number[];
+  /** Other models for new agents. */
+  models: { department: string; agent: string; providerId: string; model: string }[];
 }
 
 /** What the consultant proposes for a company. Nothing of it happens until the user sets it up. */
@@ -147,6 +161,9 @@ export interface CompanyPlan {
   /** Who goes to whom for what; becomes part of the new agents' instructions. */
   communication: { from: string; to: string; about: string }[];
   rules: { text: string; department: string | null }[];
+  review?: PlanReview;
+  /** Keys of parts the user accepted in the plan before, but that are different now. */
+  adjusted?: string[];
 }
 
 /** `replaced`: a newer plan took its place. */

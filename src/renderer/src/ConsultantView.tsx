@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import type { CompanyPlan, ConsultantMessage, ConsultantSettings, PlanAgent, Workspace } from '../../shared/domain';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
+import type { CompanyPlan, ConsultantMessage, ConsultantSettings, PlanAgent, PlanDecision, PlanReview, Workspace } from '../../shared/domain';
+import { NO_REVIEW, decisions, partKey } from '../../shared/planParts';
 import { describeLimit, limitIn } from '../../shared/ruleLimit';
 import { errorText, useConsultantMessages, useConsultantSettings, useProviders } from './data';
 import { ACCESS_LABEL } from './DepartmentAgents';
@@ -180,6 +181,7 @@ function Messages({
   const scroller = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
   const last = messages.at(-1);
+  const answering = messages.some((m) => m.status === 'streaming');
   // Follow the chat only when the user is already at its end.
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -225,7 +227,7 @@ function Messages({
             {m.activity && <p className="muted small consultant-activity">{m.activity}</p>}
             {m.status === 'cancelled' && <p className="muted small">Stopped.</p>}
             {m.error && <p className="error small">{m.error}</p>}
-            {m.plan && <PlanCard message={m} plan={m.plan} workspace={workspace} onSetUp={onSetUp} />}
+            {m.plan && <PlanCard message={m} plan={m.plan} answering={answering} workspace={workspace} onSetUp={onSetUp} />}
             {m.usage && (
               <p className="muted small msg-usage" title="Tokens used for this answer">
                 {m.usage.inputTokens.toLocaleString()} in · {m.usage.outputTokens.toLocaleString()} out
@@ -240,41 +242,74 @@ function Messages({
 
 const agentKey = (department: string, agent: string) => `${department}\n${agent}`;
 
-/** A proposed plan. The user may choose other models and which rules to accept before setting it up. */
-function PlanCard({ message, plan, workspace, onSetUp }: { message: ConsultantMessage; plan: CompanyPlan; workspace: Workspace | null; onSetUp(workspaceId: string): void }) {
-  const [models, setModels] = useState<Record<string, { department: string; agent: string; providerId: string; model: string }>>({});
-  const [declined, setDeclined] = useState<number[]>([]);
+/**
+ * A proposed plan. The user accepts or declines each part, may choose other models and unticks
+ * rules they don't want. With parts declined, the consultant is asked for a new plan.
+ */
+function PlanCard({
+  message,
+  plan,
+  answering,
+  workspace,
+  onSetUp
+}: {
+  message: ConsultantMessage;
+  plan: CompanyPlan;
+  /** The consultant is writing, so the plan can't be decided on. */
+  answering: boolean;
+  workspace: Workspace | null;
+  onSetUp(workspaceId: string): void;
+}) {
+  const review = plan.review ?? NO_REVIEW;
+  const { declined, open: undecided } = decisions(plan);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const providers = useProviders().data?.filter((p) => p.workspaceId === null || p.workspaceId === message.workspaceId) ?? [];
   const providerName = (id: string) => providers.find((p) => p.id === id)?.name ?? 'removed provider';
   const pending = message.planStatus === 'pending';
-  const open = pending && message.status !== 'streaming';
+  const open = pending && !answering;
 
-  const setUp = async () => {
+  const run = async (action: () => Promise<unknown>) => {
     setBusy(true);
     setError(null);
     try {
-      const made = await window.agentDesk.consultant.apply(message.id, {
-        rules: plan.rules.map((_, i) => i).filter((i) => !declined.includes(i)),
-        models: Object.values(models)
-      });
-      if (made) onSetUp(made.id);
+      await action();
     } catch (err) {
       setError(errorText(err));
     }
     setBusy(false);
   };
+  const save = (change: Partial<PlanReview>) => void run(() => window.agentDesk.consultant.review(message.id, { ...review, ...change }));
+  const setUp = () =>
+    run(async () => {
+      const made = await window.agentDesk.consultant.apply(message.id);
+      if (made) onSetUp(made.id);
+    });
 
-  const agent = (department: string, a: PlanAgent) => (
-    <PlanAgentRow
-      key={a.name}
-      agent={{ ...a, ...models[agentKey(department, a.name)] }}
-      providers={providers}
-      editable={open && !busy}
-      onModel={(providerId, model) => setModels((m) => ({ ...m, [agentKey(department, a.name)]: { department, agent: a.name, providerId, model } }))}
-    />
-  );
+  const decision = (key: string, what: string) =>
+    message.planStatus !== 'applied' && (
+      <Decision
+        what={what}
+        value={review.parts[key]}
+        adjusted={!!plan.adjusted?.includes(key)}
+        editable={open && !busy}
+        onChange={(value) => save({ parts: { ...review.parts, [key]: value } })}
+      />
+    );
+  const agent = (department: string, a: PlanAgent, key: string) => {
+    const chosen = review.models.find((m) => m.department === department && m.agent === a.name);
+    return (
+      <PlanAgentRow
+        key={a.name}
+        agent={chosen ? { ...a, providerId: chosen.providerId, model: chosen.model } : a}
+        declined={pending && review.parts[key] === 'declined'}
+        decision={decision(key, `@${a.name} in #${department}`)}
+        providers={providers}
+        editable={open && !busy}
+        onModel={(providerId, model) => save({ models: [...review.models.filter((m) => m !== chosen), { department, agent: a.name, providerId, model }] })}
+      />
+    );
+  };
 
   return (
     <section className={pending ? 'plan' : 'plan plan-done'} aria-label="Proposed plan">
@@ -284,7 +319,7 @@ function PlanCard({ message, plan, workspace, onSetUp }: { message: ConsultantMe
       </header>
       <p>{plan.summary}</p>
 
-      {plan.departments.map((d) => (
+      {plan.departments.map((d, i) => (
         <div className="plan-part" key={d.name}>
           <h3>
             #{d.name} <span className="muted small">{plan.companyName ? '' : 'new department'}</span>
@@ -293,27 +328,28 @@ function PlanCard({ message, plan, workspace, onSetUp }: { message: ConsultantMe
             {d.purpose}
             {d.agents.length > 1 && ` @${d.contact ?? d.agents[0]!.name} answers other departments.`}
           </p>
-          {d.agents.map((a) => agent(d.name, a))}
+          {d.agents.map((a, j) => agent(d.name, a, partKey.departmentAgent(i, j)))}
         </div>
       ))}
-      {plan.newAgents.map(({ department, agent: a }) => (
+      {plan.newAgents.map(({ department, agent: a }, i) => (
         <div className="plan-part" key={agentKey(department, a.name)}>
           <h3>
             #{department} <span className="muted small">new agent</span>
           </h3>
-          {agent(department, a)}
+          {agent(department, a, partKey.newAgent(i))}
         </div>
       ))}
       {(plan.changes.length > 0 || plan.removals.length > 0 || plan.renames.length > 0) && (
         <div className="plan-part">
           <h3>Changes</h3>
           <ul>
-            {plan.renames.map((r) => (
+            {plan.renames.map((r, i) => (
               <li key={r.department}>
                 Rename #{r.department} to #{r.name} (also in the agents' instructions)
+                {decision(partKey.rename(i), `renaming #${r.department}`)}
               </li>
             ))}
-            {plan.changes.map(({ department, agent: name, set }) => (
+            {plan.changes.map(({ department, agent: name, set }, i) => (
               <li key={agentKey(department, name)}>
                 Change @{name} in #{department}:{' '}
                 {[
@@ -327,11 +363,13 @@ function PlanCard({ message, plan, workspace, onSetUp }: { message: ConsultantMe
                   .filter(Boolean)
                   .join(', ')}
                 {set.instructions !== undefined && <Instructions text={set.instructions} label="New instructions" />}
+                {decision(partKey.change(i), `the change to @${name} in #${department}`)}
               </li>
             ))}
-            {plan.removals.map((r) => (
+            {plan.removals.map((r, i) => (
               <li key={agentKey(r.department, r.agent)}>
                 Remove @{r.agent} from #{r.department} (its settings are deleted; its messages stay)
+                {decision(partKey.removal(i), `removing @${r.agent} from #${r.department}`)}
               </li>
             ))}
           </ul>
@@ -360,8 +398,8 @@ function PlanCard({ message, plan, workspace, onSetUp }: { message: ConsultantMe
                   <input
                     type="checkbox"
                     disabled={!open || busy}
-                    checked={!declined.includes(i)}
-                    onChange={(e) => setDeclined((d) => (e.target.checked ? d.filter((x) => x !== i) : [...d, i]))}
+                    checked={!review.declinedRules.includes(i)}
+                    onChange={(e) => save({ declinedRules: e.target.checked ? review.declinedRules.filter((x) => x !== i) : [...review.declinedRules, i] })}
                   />
                 )}
                 <span>
@@ -377,13 +415,70 @@ function PlanCard({ message, plan, workspace, onSetUp }: { message: ConsultantMe
       {error && <p className="error">{error}</p>}
       {pending && (
         <div className="form-actions">
-          <button disabled={!open || busy} onClick={() => void setUp()}>
-            {message.workspaceId === null ? 'Choose folder and set up…' : 'Set up'}
-          </button>
-          <span className="muted small">Want something different? Tell the consultant.</span>
+          {declined.length > 0 ? (
+            <button disabled={!open || busy || undecided.length > 0} onClick={() => void run(() => window.agentDesk.consultant.revise(message.id))}>
+              Ask for a new plan
+            </button>
+          ) : (
+            <button disabled={!open || busy || undecided.length > 0} onClick={() => void setUp()}>
+              {message.workspaceId === null ? 'Choose folder and set up…' : 'Set up'}
+            </button>
+          )}
+          {undecided.length > 0 && (
+            <button
+              className="secondary"
+              disabled={!open || busy}
+              onClick={() => save({ parts: { ...review.parts, ...Object.fromEntries(undecided.map((p) => [p.key, 'accepted' as const])) } })}
+            >
+              {undecided.length === 1 ? 'Accept the last one' : `Accept the other ${undecided.length}`}
+            </button>
+          )}
+          <span className="muted small">
+            {undecided.length > 0
+              ? `${undecided.length} still to decide.`
+              : declined.length > 0
+                ? 'The consultant keeps what you accepted and shares out the work of the rest, or offers another way.'
+                : 'Want something different? Tell the consultant.'}
+          </span>
         </div>
       )}
     </section>
+  );
+}
+
+/** Accept or decline one part of a plan. */
+function Decision({
+  what,
+  value,
+  adjusted,
+  editable,
+  onChange
+}: {
+  what: string;
+  value: PlanDecision | undefined;
+  /** The user accepted it in the plan before, but it is different now. */
+  adjusted: boolean;
+  editable: boolean;
+  onChange(value: PlanDecision): void;
+}) {
+  const button = (choice: PlanDecision, label: string) => (
+    <button
+      type="button"
+      className={`secondary small-btn decision-${choice}`}
+      aria-pressed={value === choice}
+      aria-label={`${label} ${what}`}
+      disabled={!editable}
+      onClick={() => onChange(choice)}
+    >
+      {label}
+    </button>
+  );
+  return (
+    <div className="plan-decision">
+      {button('accepted', 'Accept')}
+      {button('declined', 'Decline')}
+      {adjusted && !value && <span className="muted small">You accepted this before; the consultant changed it.</span>}
+    </div>
   );
 }
 
@@ -398,21 +493,26 @@ function Instructions({ text, label = 'Instructions' }: { text: string; label?: 
 
 function PlanAgentRow({
   agent,
+  declined,
+  decision,
   providers,
   editable,
   onModel
 }: {
   agent: PlanAgent;
+  declined: boolean;
+  decision: ReactNode;
   providers: { id: string; name: string }[];
   editable: boolean;
   onModel(providerId: string, model: string): void;
 }) {
   const [draft, setDraft] = useState<{ providerId: string; model: string } | null>(null);
   return (
-    <div className="plan-agent">
+    <div className={declined ? 'plan-agent plan-declined' : 'plan-agent'}>
       <div>
         <strong>@{agent.name}</strong> {agent.description}
       </div>
+      {agent.reason && <div className="small">{agent.reason}</div>}
       <div className="muted small">
         {agent.model} ({providers.find((p) => p.id === agent.providerId)?.name ?? 'removed provider'}) · {ACCESS_LABEL[agent.toolAccess]}
         {agent.canRunCommands && ' · can ask to run commands'}
@@ -463,6 +563,7 @@ function PlanAgentRow({
         </form>
       )}
       <Instructions text={agent.instructions} />
+      {decision}
     </div>
   );
 }

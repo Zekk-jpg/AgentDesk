@@ -1853,6 +1853,31 @@ p.git-bar {
   margin: 4px 0;
 }
 
+.plan-declined > :not(.plan-decision) {
+  opacity: 0.55;
+}
+
+.plan-decision {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0;
+}
+
+.decision-accepted[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+  opacity: 1;
+}
+
+.decision-declined[aria-pressed='true'] {
+  border-color: var(--error);
+  color: var(--error);
+  opacity: 1;
+}
+
 .plan .form-actions {
   align-items: center;
   margin-top: 8px;

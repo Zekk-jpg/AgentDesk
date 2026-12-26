@@ -267,6 +267,14 @@ Each phase ends with something that runs, with tests. Done: phases 1 to 6.
   Only the user's click sets it up (`consultant.apply` over IPC; the consultant has no tool for
   it). Before that the user can choose other models and untick rules; the ticked ones become the
   user's own rules. A newer plan replaces the one before.
+- The user decides how big a company is. The consultant proposes everyone the work can use, with
+  a reason for each agent, and the user accepts or declines each part: new agents, changed and
+  removed agents, renamed departments. A plan can only be set up with every part accepted. With
+  parts declined, "Ask for a new plan" sends the review back; the new plan shares out the
+  declined work or offers another way. AgentDesk itself checks that accepted parts are still in
+  it (new agents with the same provider and model) and that declined agents aren't. Parts that
+  stayed the same stay accepted; the user decides again on those that changed. Decisions are kept
+  with the plan, so they survive a restart.
 - A plan is checked before it is shown (names, departments, providers, that each model is in
   the provider's list, rule limits); mistakes go back to the model. It is set up in one
   transaction: all of it or nothing. If the company changed meanwhile so that it no longer fits,

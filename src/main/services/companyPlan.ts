@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import type { Agent, CompanyPlan, Conversation, PlanAgent } from '../../shared/domain';
+import type { Agent, CompanyPlan, Conversation, PlanAgent, PlanDecision } from '../../shared/domain';
+import { NO_REVIEW, decisions, planParts, type PlanPart } from '../../shared/planParts';
 import { limitIn, limitProblem } from '../../shared/ruleLimit';
 import { sameTitle } from './addresses';
 import { AGENT_NAME_PATTERN } from './agentService';
@@ -12,6 +13,7 @@ const agentShape = {
   name: agentName,
   description: z.string().max(500).describe('Its role in one line; its colleagues see it.'),
   instructions: z.string().max(20_000).describe('What it is responsible for and how it should work.'),
+  reason: z.string().min(1).max(500).describe('For the user, who accepts or declines each agent: what they get from it, and what nobody does without it. One sentence.'),
   provider: z.string().max(500).describe('Provider name, as listed.'),
   model: z.string().min(1).max(200).describe('Exact model id from list_models.'),
   file_access: z.enum(['none', 'read', 'write']).describe('What it may do with the project\'s files.'),
@@ -102,7 +104,8 @@ export function toPlan(raw: z.infer<typeof planInput>, company: CompanyNow | nul
     providerId: providerId(a.provider),
     model: a.model.trim(),
     toolAccess: a.file_access,
-    canRunCommands: a.can_run_commands
+    canRunCommands: a.can_run_commands,
+    reason: a.reason.trim()
   });
 
   const plan: CompanyPlan = {
@@ -214,6 +217,83 @@ export function toPlan(raw: z.infer<typeof planInput>, company: CompanyNow | nul
   const empty = [plan.departments, plan.newAgents, plan.changes, plan.removals, plan.renames, plan.rules].every((list) => list.length === 0);
   if (company && empty) problems.add('The plan changes nothing.');
   return { plan, problems: [...problems] };
+}
+
+/** The plan with the models the user chose, and without what they decided. */
+export function withChosenModels({ review, adjusted: _adjusted, ...plan }: CompanyPlan): CompanyPlan {
+  const choose = (department: string, agent: PlanAgent): PlanAgent => {
+    const other = review?.models.find((m) => m.department === department && m.agent === agent.name);
+    return other ? { ...agent, providerId: other.providerId, model: other.model } : agent;
+  };
+  return {
+    ...plan,
+    departments: plan.departments.map((d) => ({ ...d, agents: d.agents.map((a) => choose(d.name, a)) })),
+    newAgents: plan.newAgents.map((n) => ({ ...n, agent: choose(n.department, n.agent) }))
+  };
+}
+
+/** A part as people read it, such as "@coder in #Backend". */
+export function describePart(part: PlanPart): string {
+  const who = `@${part.agent} in #${part.department}`;
+  return { agent: who, change: `the change to ${who}`, removal: `removing ${who}`, rename: `the new name of #${part.department}` }[part.kind];
+}
+
+const samePart = (a: PlanPart, b: PlanPart) => a.kind === b.kind && sameTitle(a.department, b.department) && sameName(a.agent ?? '', b.agent ?? '');
+
+const agentOf = (plan: CompanyPlan, part: PlanPart): PlanAgent | undefined =>
+  part.kind !== 'agent'
+    ? undefined
+    : (plan.departments.find((d) => d.name === part.department)?.agents.find((a) => a.name === part.agent) ??
+      plan.newAgents.find((n) => n.department === part.department && n.agent.name === part.agent)?.agent);
+
+/** Everything a part would do, to tell whether it is still what the user accepted. */
+function contentOf(plan: CompanyPlan, part: PlanPart): string {
+  const agent = agentOf(plan, part);
+  if (agent) {
+    const { reason: _reason, ...set } = agent;
+    return JSON.stringify({ ...set, instructions: instructionsFor(plan, part.department, agent) });
+  }
+  const i = Number(part.key.split(':')[1]);
+  return JSON.stringify(part.kind === 'change' ? plan.changes[i]!.set : part.kind === 'rename' ? plan.renames[i]!.name : null);
+}
+
+/** What a new plan gets wrong about the user's review of the one before. */
+export function reviewProblems(before: CompanyPlan, plan: CompanyPlan): string[] {
+  const { accepted, declined } = decisions(before);
+  const old = withChosenModels(before);
+  const parts = planParts(plan);
+  const problems: string[] = [];
+  for (const part of accepted) {
+    const now = parts.find((p) => samePart(p, part));
+    if (!now) {
+      problems.push(`The user accepted ${describePart(part)}: keep it in the plan.`);
+      continue;
+    }
+    const [was, is] = [agentOf(old, part), agentOf(plan, now)];
+    if (was && is && (was.providerId !== is.providerId || was.model !== is.model)) problems.push(`The user accepted ${describePart(part)} with the model ${was.model}: keep its provider and model.`);
+  }
+  for (const part of declined) {
+    const now = parts.find((p) => samePart(p, part));
+    // An existing agent may get another change instead, and a department another name.
+    if (now && (part.kind === 'agent' || contentOf(plan, now) === contentOf(old, part))) problems.push(`The user declined ${describePart(part)}: leave it out.`);
+  }
+  return problems;
+}
+
+/** Carries the user's decisions over to a newer plan, for the parts that are still the same. */
+export function keepDecisions(before: CompanyPlan, plan: CompanyPlan): CompanyPlan {
+  const { accepted } = decisions(before);
+  const old = withChosenModels(before);
+  const kept: Record<string, PlanDecision> = {};
+  const adjusted: string[] = [];
+  for (const part of planParts(plan)) {
+    const was = accepted.find((p) => samePart(p, part));
+    if (!was) continue;
+    if (contentOf(old, was) === contentOf(plan, part)) kept[part.key] = 'accepted';
+    else adjusted.push(part.key);
+  }
+  const unwanted = (before.review?.declinedRules ?? []).map((i) => before.rules[i]?.text);
+  return { ...plan, adjusted, review: { ...NO_REVIEW, parts: kept, declinedRules: plan.rules.flatMap((r, i) => (unwanted.includes(r.text) ? [i] : [])) } };
 }
 
 /** Every model the plan gives to an agent. */

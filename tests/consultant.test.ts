@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { ConsultantMessage } from '../src/shared/domain';
+import type { ConsultantMessage, PlanDecision, PlanReview } from '../src/shared/domain';
+import { planParts } from '../src/shared/planParts';
 import { limitIn } from '../src/shared/ruleLimit';
 import { migrate } from '../src/main/db/migrations';
 import { openSqlite, type Db } from '../src/main/db/sqlite';
@@ -97,6 +98,7 @@ const agent = (name: string, extra: object = {}) => ({
   provider: 'Router',
   model: 'small-model',
   file_access: 'write',
+  reason: `Nobody else does ${name} work.`,
   ...extra
 });
 
@@ -120,10 +122,23 @@ async function ask(workspaceId: string | null, text: string, ...turns: Turn[]): 
 
 const all = { rules: [0, 1], models: [] };
 
+/** Reviews a plan: accepts every part but those of the named agents. */
+function decide(message: ConsultantMessage, declined: string[] = [], more: Partial<PlanReview> = {}): void {
+  const parts = Object.fromEntries(planParts(message.plan!).map((p) => [p.key, (declined.includes(p.agent ?? '') ? 'declined' : 'accepted') as PlanDecision]));
+  consultant.review(message.id, { parts, declinedRules: [], models: [], ...more });
+}
+
+/** Accepts all parts of a plan, with only these rules, and sets it up. */
+function setUp(id: string, { rules: wanted, models }: { rules: number[]; models: PlanReview['models'] }, folder?: string) {
+  const message = [...consultant.list(null), ...app.workspaces.list().flatMap((w) => consultant.list(w.id))].find((m) => m.id === id)!;
+  if (message.planStatus === 'pending') decide(message, [], { declinedRules: message.plan!.rules.map((_, i) => i).filter((i) => !wanted.includes(i)), models });
+  return consultant.apply(id, folder);
+}
+
 /** Sets up the shop and returns its workspace id. */
 async function setUpShop(): Promise<string> {
   const answer = await ask(null, 'A shop', ['propose_plan', shop], 'Here it is.');
-  return consultant.apply(answer.id, all, tmp).id;
+  return setUp(answer.id, all, tmp).id;
 }
 
 describe('consultant', () => {
@@ -133,10 +148,10 @@ describe('consultant', () => {
     expect(answer).toMatchObject({ role: 'consultant', content: 'Here it is.', status: 'complete', planStatus: 'pending', usage: { inputTokens: 300, outputTokens: 30 } });
     expect(app.workspaces.list()).toEqual([]);
     expect(consultant.needsFolder(answer.id)).toBe(true);
-    expect(() => consultant.apply(answer.id, all)).toThrow('Choose a folder');
+    expect(() => setUp(answer.id, all)).toThrow('Choose a folder');
 
     const general = (await providers.list())[0]!;
-    const workspace = consultant.apply(
+    const workspace = setUp(
       answer.id,
       { rules: [1], models: [{ department: 'Frontend', agent: 'ui', providerId: general.id, model: 'big-model' }] },
       tmp
@@ -158,7 +173,7 @@ describe('consultant', () => {
     expect(consultant.list(null)).toEqual([]);
     expect(consultant.list(workspace.id).map((m) => [m.role, m.planStatus])).toEqual([['user', null], ['consultant', 'applied'], ['note', null]]);
     expect(consultant.list(workspace.id).at(-1)!.content).toBe('The plan was set up: 2 new departments, 3 new agents, 1 new rule.');
-    expect(() => consultant.apply(answer.id, all, tmp)).toThrow('already set up');
+    expect(() => setUp(answer.id, all, tmp)).toThrow('already set up');
   });
 
   it('sends a plan with mistakes back to the model instead of showing it', async () => {
@@ -219,7 +234,7 @@ describe('consultant', () => {
     expect((model.requests.at(-2)!.messages.at(-1) as { results: { content: string }[] }).results[0]!.content).toBe('Do coder work.');
     expect(answer.planStatus).toBe('pending');
     expect(consultant.needsFolder(answer.id)).toBe(false);
-    consultant.apply(answer.id, { rules: [], models: [] });
+    setUp(answer.id, { rules: [], models: [] });
     const departments = app.conversations.listByWorkspace(id);
     expect(departments.map((d) => [d.title, agents.members(d.id).map((a) => `${a.name} ${a.model}`)])).toEqual([
       ['Backend', ['lead big-model']],
@@ -230,16 +245,75 @@ describe('consultant', () => {
   it('sets up all of a plan or nothing, and only the newest one', async () => {
     const first = await ask(null, 'A shop', ['propose_plan', shop], 'One.');
     const second = await ask(null, 'Smaller', ['propose_plan', { ...shop, company_name: 'Tiny' }], 'Two.');
-    expect(() => consultant.apply(first.id, all, tmp)).toThrow('newer plan');
+    expect(() => setUp(first.id, all, tmp)).toThrow('newer plan');
     // A model choice for a provider that is gone fails half-way: nothing may be left behind.
-    expect(() => consultant.apply(second.id, { rules: [], models: [{ department: 'Frontend', agent: 'ui', providerId: 'gone', model: 'm' }] }, tmp)).toThrow('Provider not found');
+    expect(() => setUp(second.id, { rules: [], models: [{ department: 'Frontend', agent: 'ui', providerId: 'gone', model: 'm' }] }, tmp)).toThrow('Provider not found');
     expect(app.workspaces.list()).toEqual([]);
     expect(consultant.list(null).at(-1)!.planStatus).toBe('pending');
 
     // A folder that is already a workspace isn't taken over.
     const other = app.addWorkspace(tmp);
-    expect(() => consultant.apply(second.id, all, tmp)).toThrow('already belongs to the workspace');
+    expect(() => setUp(second.id, all, tmp)).toThrow('already belongs to the workspace');
     expect(app.conversations.listByWorkspace(other.id).map((d) => d.title)).toEqual(['General']);
+  });
+
+  it('makes a new plan that keeps what the user accepted, without what they declined', async () => {
+    const first = await ask(null, 'A shop', ['propose_plan', shop], 'One.');
+    expect(() => consultant.apply(first.id, tmp)).toThrow('Accept or decline every part');
+    const general = (await providers.list())[0]!;
+    decide(first, ['lead'], { declinedRules: [0], models: [{ department: 'Frontend', agent: 'ui', providerId: general.id, model: 'big-model' }] });
+    expect(() => consultant.apply(first.id, tmp)).toThrow('You declined parts');
+
+    const without = (coder: object, ui: object, extra: object[] = []) => ({
+      ...shop,
+      new_departments: [
+        { name: 'Backend', purpose: 'API', agents: [agent('coder', { can_run_commands: true, ...coder }), ...extra] },
+        { name: 'Frontend', purpose: 'Screens', agents: [agent('ui', ui)] }
+      ]
+    });
+    model.turns = [
+      // It brings back a declined agent and loses the model the user chose, then an accepted agent.
+      ['propose_plan', without({}, {}, [agent('Lead')])],
+      ['propose_plan', { ...shop, new_departments: [shop.new_departments[1]], communication: [], rules: [] }],
+      ['propose_plan', without({ instructions: 'Do coder work and review it.' }, { model: 'big-model', reason: 'Said differently.' })],
+      'Two.'
+    ];
+    const note = consultant.revise(first.id);
+    expect(note).toMatchObject({ role: 'note', content: 'Review of the plan. Accepted: @coder in #Backend, @ui in #Frontend. Declined: @lead in #Backend.' });
+    expect(() => decide(first)).toThrow('Wait until');
+    await consultant.idle();
+
+    expect(model.requests.at(-4)!.system).toContain('Accepted: @coder in #Backend, @ui in #Frontend\nDeclined: @lead in #Backend');
+    const results = model.requests.at(-1)!.messages.filter((m) => m.role === 'tool').map((m) => (m as { results: { content: string }[] }).results[0]!.content);
+    expect(results[0]).toContain('declined @lead in #Backend: leave it out');
+    expect(results[0]).toContain('accepted @ui in #Frontend with the model big-model');
+    expect(results[1]).toContain('accepted @coder in #Backend: keep it');
+
+    // The part that stayed the same is still accepted; the user decides again on the changed one.
+    const second = consultant.list(null).at(-1)!;
+    expect(second).toMatchObject({ planStatus: 'pending', plan: { adjusted: ['department:0:0'], review: { parts: { 'department:1:0': 'accepted' }, declinedRules: [0] } } });
+    expect(consultant.list(null).find((m) => m.id === first.id)!.planStatus).toBe('replaced');
+    expect(() => consultant.apply(second.id, tmp)).toThrow('Accept or decline every part');
+    decide(second, [], { declinedRules: [0] });
+    expect(() => consultant.revise(second.id)).toThrow('accepted the whole plan');
+    const made = consultant.apply(second.id, tmp);
+    expect(app.conversations.listByWorkspace(made.id).map((d) => agents.members(d.id).map((a) => `${a.name} ${a.model}`))).toEqual([['coder small-model'], ['ui big-model']]);
+    expect(rules.list(made.id).map((r) => r.text)).toEqual(['Write tests.']);
+  });
+
+  it('keeps decisions on changes to a company, and an answer without a plan leaves them as they are', async () => {
+    const id = await setUpShop();
+    const input = { summary: 's', remove_agents: [{ department: 'Backend', agent: 'lead' }], change_agents: [{ department: 'Backend', agent: 'coder', description: 'All of it' }], add_agents: [{ department: 'Frontend', ...agent('tester') }] };
+    const first = await ask(id, 'Change it', ['propose_plan', input], 'ok');
+    decide(first, ['tester', 'lead']);
+    model.turns = ['Who should test then?'];
+    consultant.revise(first.id);
+    await consultant.idle();
+    expect(consultant.list(id).find((m) => m.id === first.id)).toMatchObject({ planStatus: 'pending', plan: { review: { parts: { 'agent:0': 'declined', 'change:0': 'accepted', 'removal:0': 'declined' } } } });
+    const second = await ask(id, 'coder', ['propose_plan', { ...input, remove_agents: [], add_agents: [] }], 'ok');
+    expect(second.plan!.review!.parts).toEqual({ 'change:0': 'accepted' });
+    consultant.apply(second.id);
+    expect(agents.members(app.conversations.listByWorkspace(id)[0]!.id).map((a) => a.description)).toEqual(['All of it', 'lead role']);
   });
 
   it('renames departments in instructions too, even when they swap names', async () => {
@@ -250,7 +324,7 @@ describe('consultant', () => {
     ];
     const instructions = 'Ask #Backend, #frontend\'s boss or #Backend-old; see x#Backend.';
     const answer = await ask(id, 'Rename', ['propose_plan', { summary: 's', rename_departments: swap, change_agents: [{ department: 'Backend', agent: 'lead', instructions }] }], 'ok');
-    consultant.apply(answer.id, { rules: [], models: [] });
+    setUp(answer.id, { rules: [], models: [] });
     const [first, second] = app.conversations.listByWorkspace(id);
     expect([first!.title, second!.title]).toEqual(['Arayüz', 'Backend']);
     expect(agents.members(first!.id)[1]!.systemPrompt).toBe('Ask #Arayüz, #Backend\'s boss or #Backend-old; see x#Backend.');
@@ -275,7 +349,7 @@ describe('consultant', () => {
     const answer = await ask(id, 'Drop ui', ['propose_plan', { summary: 's', remove_agents: [{ department: 'Frontend', agent: 'ui' }] }], 'ok');
     const frontend = app.conversations.listByWorkspace(id)[1]!;
     app.deleteConversation(frontend.id);
-    expect(() => consultant.apply(answer.id, { rules: [], models: [] })).toThrow('no department #Frontend any more');
+    expect(() => setUp(answer.id, { rules: [], models: [] })).toThrow('no department #Frontend any more');
   });
 
   it('uses only general providers itself, and offers a company its own provider first', async () => {

@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import type { CompanyPlan, ConsultantMessage, ConsultantSettings, PlanAgent, TokenUsage, Workspace } from '../../shared/domain';
+import type { CompanyPlan, ConsultantMessage, ConsultantSettings, PlanAgent, PlanReview, TokenUsage, Workspace } from '../../shared/domain';
+import { decisions, planParts } from '../../shared/planParts';
 import { define, parseTextualToolCall, prepareCall, toolSpecs, type ToolContext, type ToolDef, type ToolOutcome } from '../agent/tools';
 import { transaction, type Db } from '../db/sqlite';
 import { ProviderError, type ChatMessage, type ToolResult } from '../providers';
@@ -9,7 +10,7 @@ import { sameTitle } from './addresses';
 import { describeAccess, type AgentService } from './agentService';
 import type { AppServices } from './appServices';
 import { describeNow } from './clock';
-import { instructionsFor, planInput, planModels, toPlan, type CompanyNow, type UsableProvider } from './companyPlan';
+import { describePart, instructionsFor, keepDecisions, planInput, planModels, reviewProblems, toPlan, withChosenModels, type CompanyNow, type UsableProvider } from './companyPlan';
 import { UserError } from './errors';
 import type { EventSink } from './events';
 import type { ProviderService } from './providerService';
@@ -28,14 +29,6 @@ const MODELS_FRESH_MS = 10 * 60 * 1000;
 const INSTRUCTIONS_SHOWN = 600;
 const TASKS_SHOWN = 30;
 const INTERRUPTED = 'Interrupted: AgentDesk was closed while this answer was being written.';
-
-/** What the user changed in a plan before setting it up. */
-export interface PlanChoices {
-  /** Indexes of the rules they accept; the others don't become rules. */
-  rules: number[];
-  /** Other models for new agents. */
-  models: { department: string; agent: string; providerId: string; model: string }[];
-}
 
 export interface ConsultantDeps {
   services: AppServices;
@@ -106,16 +99,21 @@ export class ConsultantService {
     if (!text) throw new UserError('Message cannot be empty.');
     if (text.length > MAX_MESSAGE_LENGTH) throw new UserError('Message is too long.');
     if (workspaceId !== null && !this.deps.services.workspaces.get(workspaceId)) throw new UserError('Workspace not found.');
+    return this.begin(workspaceId, 'user', text);
+  }
+
+  /** Writes a message and starts the answer to it. */
+  private begin(workspaceId: string | null, role: 'user' | 'note', content: string, reviewed = false): ConsultantMessage {
     if (!this.settings().providerId) throw new UserError('Choose a model for the consultant first.');
     const key = workspaceId ?? '';
     if (this.running.has(key)) throw new UserError('The consultant is still answering.');
 
-    const message = this.messages.create({ workspaceId, role: 'user', content: text, status: 'complete' });
+    const message = this.messages.create({ workspaceId, role, content, status: 'complete' });
     const answer = this.messages.create({ workspaceId, role: 'consultant', content: '', status: 'streaming' });
     this.emit(message);
     this.emit(answer);
     const abort = new AbortController();
-    const done = this.answer(answer, abort.signal)
+    const done = this.answer(answer, abort.signal, reviewed)
       .catch((error: unknown) => console.error('[consultant]', error))
       .finally(() => this.running.delete(key));
     this.running.set(key, { abort, done });
@@ -147,7 +145,7 @@ export class ConsultantService {
     if (message) this.events.emit({ type: 'consultant.message', message: { ...message, activity } });
   }
 
-  private async answer({ id, workspaceId }: ConsultantMessage, signal: AbortSignal): Promise<void> {
+  private async answer({ id, workspaceId }: ConsultantMessage, signal: AbortSignal, reviewed: boolean): Promise<void> {
     let text = '';
     let turnStart = 0;
     let activity: string | null = null;
@@ -169,7 +167,7 @@ export class ConsultantService {
       const { providerId, model } = this.settings();
       const provider = await this.deps.providers.resolve(providerId, signal);
       const usable = this.usableProviders(workspaceId);
-      const tools = this.tools(id, workspaceId, usable, signal);
+      const tools = this.tools(id, workspaceId, usable, signal, reviewed);
       const specs = toolSpecs(tools);
       const history = this.transcript(workspaceId, id);
       const system = this.systemPrompt(workspaceId, usable);
@@ -307,7 +305,9 @@ export class ConsultantService {
     };
   }
 
-  private tools(messageId: string, workspaceId: string | null, usable: UsableProvider[], signal: AbortSignal): ToolDef<z.ZodType>[] {
+  private tools(messageId: string, workspaceId: string | null, usable: UsableProvider[], signal: AbortSignal, reviewed: boolean): ToolDef<z.ZodType>[] {
+    /** The plan the user was deciding on when this answer began. */
+    const before = this.messages.list(workspaceId).findLast((m) => m.planStatus === 'pending')?.plan;
     const byLabel = (label: string): UsableProvider => {
       const found = usable.find((p) => p.label.toLowerCase() === label.trim().toLowerCase());
       if (!found) throw new UserError(`There is no provider "${label}". Available: ${usable.map((p) => p.label).join(', ') || 'none'}.`);
@@ -348,7 +348,9 @@ export class ConsultantService {
       group: 'team',
       target: () => '',
       run: async (_ctx, input): Promise<ToolOutcome> => {
-        const { plan, problems } = toPlan(input, this.company(workspaceId), usable);
+        const { plan: proposed, problems } = toPlan(input, this.company(workspaceId), usable);
+        const plan = before ? keepDecisions(before, proposed) : proposed;
+        if (before && reviewed) problems.push(...reviewProblems(before, plan));
         const unchecked = new Set<string>();
         for (const { providerId, model } of [...planModels(plan), ...this.changedModels(workspaceId, plan)]) {
           const provider = usable.find((p) => p.id === providerId);
@@ -401,7 +403,7 @@ export class ConsultantService {
     const workspace = workspaceId === null ? null : this.deps.services.workspaces.get(workspaceId);
     const latest = this.messages.list(workspaceId).findLast((m) => m.plan);
     const labelOf = (id: string) => usable.find((p) => p.id === id)?.label ?? id;
-    const planText = latest && JSON.stringify(latest.plan, (key, value: unknown) => (key === 'providerId' ? labelOf(String(value)) : value));
+    const planText = latest?.plan && JSON.stringify(withChosenModels(latest.plan), (key, value: unknown) => (key === 'providerId' ? labelOf(String(value)) : value));
     const state = { pending: 'waiting for the user', applied: 'set up by the user', replaced: 'replaced' }[latest?.planStatus ?? 'pending'];
     return [
       'You are the consultant in AgentDesk, a desktop app where a person builds software projects with teams of AI agents. The user is the boss and owns the companies; you advise them on setting up a company and running it. You decide nothing: you ask, recommend and propose plans, and only the user can have a plan set up.',
@@ -417,7 +419,8 @@ export class ConsultantService {
       [
         'How you work:',
         '- Understand the project first. Ask what you need to know, at most three short questions at a time; if the user already told you enough, don\'t ask. Then propose a plan with propose_plan.',
-        '- Keep the company as small as the work allows: every agent and every message costs tokens. Two or three departments with one or two agents each are plenty for most projects; one is fine for small ones. Say so if the user wants more than the project needs.',
+        '- The user decides how big the company is: they accept or decline every agent and every change of a plan one by one. So propose everyone the work can really use, also for checking, testing and design where the project needs them, and not only the smallest team; but nobody without enough work, because every agent and every message costs tokens. In "reason" say what the user gets from the agent and what nobody does without it, so that they can decide. In your message, name the agents that could wait or be left out.',
+        '- When the user declines parts, propose a new complete plan. Keep every accepted agent, with its department, name, provider and model, and leave out what was declined. Give the work of the declined agents to accepted ones by extending their instructions and roles, or propose another way if that is better, such as one new agent that covers two jobs. Repeat accepted parts word for word where nothing has to change: they stay accepted; the user decides again on those you change. Say briefly who takes over what, and which work nobody does now.',
         '- Give each agent clear responsibilities that don\'t overlap, and instructions that are specific to this project: what it owns, how it should work, when it is done. No filler.',
         '- Plan how the departments work together: who owns what the others depend on (such as an API contract), who asks whom, and who answers for each department.',
         '- Give write access only to agents that change files, and commands only to those that build or test.',
@@ -434,6 +437,7 @@ export class ConsultantService {
         ? `This chat is about the company "${workspace.name}", which exists. Propose changes to it with add_agents, change_agents and so on.\n\n${this.overview(workspace)}`
         : 'This chat is about a new company that does not exist yet. When the user sets up your plan, AgentDesk asks them for the project folder.',
       planText ? `Your latest plan (${state}):\n${planText}` : '',
+      latest?.planStatus === 'pending' ? describeReview(latest.plan!) : '',
       `Now: ${describeNow(new Date())}.`
     ]
       .filter(Boolean)
@@ -487,10 +491,39 @@ export class ConsultantService {
     return message as ConsultantMessage & { plan: CompanyPlan };
   }
 
-  /** Sets up a plan, with the user's choices: all of it, or nothing if something fails. */
-  apply(messageId: string, choices: PlanChoices, folder?: string): Workspace {
+  /** Keeps what the user decided about a plan so far. */
+  review(messageId: string, { parts, declinedRules, models }: PlanReview): ConsultantMessage {
+    const { plan } = this.pending(messageId);
+    const keys = new Set(planParts(plan).map((p) => p.key));
+    const review: PlanReview = {
+      parts: Object.fromEntries(Object.entries(parts).filter(([key]) => keys.has(key))),
+      declinedRules: declinedRules.filter((i) => i < plan.rules.length),
+      models
+    };
+    this.messages.setPlan(messageId, { ...plan, review }, 'pending');
+    const message = this.messages.get(messageId)!;
+    this.emit(message);
+    return message;
+  }
+
+  /** Asks for a new plan that keeps what the user accepted and does without what they declined. */
+  revise(messageId: string): ConsultantMessage {
+    const { plan, workspaceId } = this.pending(messageId);
+    const { accepted, declined, open } = decisions(plan);
+    if (open.length) throw new UserError('Accept or decline every part of the plan first.');
+    if (!declined.length) throw new UserError('You accepted the whole plan: set it up, or tell the consultant what to change.');
+    const names = (parts: typeof accepted) => parts.map(describePart).join(', ') || 'nothing';
+    return this.begin(workspaceId, 'note', `Review of the plan. Accepted: ${names(accepted)}. Declined: ${names(declined)}.`, true);
+  }
+
+  /** Sets up a plan as the user reviewed it: all of it, or nothing if something fails. */
+  apply(messageId: string, folder?: string): Workspace {
     const message = this.pending(messageId);
-    const plan = this.withChoices(message.plan, choices);
+    const { declined, open } = decisions(message.plan);
+    if (open.length) throw new UserError('Accept or decline every part of the plan first.');
+    if (declined.length) throw new UserError('You declined parts of this plan. Ask the consultant for a new one.');
+    const unwanted = message.plan.review?.declinedRules ?? [];
+    const plan: CompanyPlan = { ...withChosenModels(message.plan), rules: message.plan.rules.filter((_, i) => !unwanted.includes(i)) };
     const workspace = transaction(this.db, () => {
       const target = message.workspaceId === null ? this.newCompany(plan, folder) : this.deps.services.workspaces.get(message.workspaceId);
       if (!target) throw new UserError('Workspace not found.');
@@ -502,19 +535,6 @@ export class ConsultantService {
     });
     this.events.emit({ type: 'consultant.changed' });
     return workspace;
-  }
-
-  private withChoices(plan: CompanyPlan, { rules, models }: PlanChoices): CompanyPlan {
-    const choose = (department: string, agent: PlanAgent): PlanAgent => {
-      const other = models.find((m) => m.department === department && m.agent === agent.name);
-      return other ? { ...agent, providerId: other.providerId, model: other.model } : agent;
-    };
-    return {
-      ...plan,
-      departments: plan.departments.map((d) => ({ ...d, agents: d.agents.map((a) => choose(d.name, a)) })),
-      newAgents: plan.newAgents.map((n) => ({ ...n, agent: choose(n.department, n.agent) })),
-      rules: plan.rules.filter((_, i) => rules.includes(i))
-    };
   }
 
   private newCompany(plan: CompanyPlan, folder: string | undefined): Workspace {
@@ -541,7 +561,7 @@ export class ConsultantService {
       if (!found) throw new UserError(`There is no @${agent} in #${name} any more. Ask the consultant for a new plan.`);
       return found;
     };
-    const create = (name: string, { instructions, ...fields }: PlanAgent) =>
+    const create = (name: string, { instructions, reason: _reason, ...fields }: PlanAgent) =>
       agents.create(department(name), { ...fields, systemPrompt: instructionsFor(plan, name, { ...fields, instructions }), canRunCommands: fields.canRunCommands && fields.toolAccess === 'write' });
 
     // Found under their present names first: the plan may swap names.
@@ -587,6 +607,14 @@ function renameMentions(text: string, renames: { old: string; name: string }[]):
     const match = renames.find((r) => sameTitle(r.old, found));
     return match ? `#${match.name}` : whole;
   });
+}
+
+/** The user's decisions on a plan, for the consultant. */
+function describeReview(plan: CompanyPlan): string {
+  const { accepted, declined, open } = decisions(plan);
+  if (!accepted.length && !declined.length) return '';
+  const list = (what: string, parts: typeof accepted) => (parts.length ? `\n${what}: ${parts.map(describePart).join(', ')}` : '');
+  return `The user's decisions on it so far:${list('Accepted', accepted)}${list('Declined', declined)}${list('Not decided yet', open)}`;
 }
 
 /** "The user set up the plan: 2 new departments, 3 new agents, 1 rule." */
