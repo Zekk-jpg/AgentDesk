@@ -265,8 +265,9 @@ Each phase ends with something that runs, with tests. Done: phases 1 to 6.
 - It decides nothing. `propose_plan` shows a plan as a card: departments, agents (role,
   instructions, model, access), who works with whom, rules, or changes to an existing company.
   Only the user's click sets it up (`consultant.apply` over IPC; the consultant has no tool for
-  it). Before that the user can choose other models and untick rules; the ticked ones become the
-  user's own rules. A newer plan replaces the one before.
+  it). Before that the user can choose other models and tick suggested rules. None are ticked at
+  first, and only the ticked ones become the user's own rules. A newer plan replaces the one
+  before.
 - The user decides how big a company is. The consultant proposes everyone the work can use, with
   a reason for each agent, and the user accepts or declines each part: new agents, changed and
   removed agents, renamed departments. A plan can only be set up with every part accepted. With

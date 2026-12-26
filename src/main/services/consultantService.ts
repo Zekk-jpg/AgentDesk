@@ -414,7 +414,7 @@ export class ConsultantService {
         '- The user writes in a department, mentioning who should answer with @name. Agents ask colleagues in the same way. Writing #Department in a message sends it to that department; its contact answers, and the answer comes back by itself. Agents can also give each other tasks on the company\'s shared task board.',
         '- File changes wait for the user\'s approval; so does every command. Agents of all departments work in the same project folder and can read what others changed even before it is approved.',
         '- AgentDesk itself tells every agent who its colleagues are, which departments exist, how to write to them, to keep messages short, the time and the token use. Don\'t repeat that in instructions.',
-        '- Company rules go to all agents with every reply. Only the user makes them; you may suggest some in a plan, and the user accepts or declines each. A rule with a token limit is enforced, e.g. "At most 250 tokens per message", "At most 50,000 tokens per request" or "Send at most 2,000 tokens of a chat to other departments" (in Turkish: "Her mesaj en fazla 250 token olsun", "Her istek en fazla 50.000 token harcasın", "Diğer departmanlara sohbetin en fazla 2.000 tokeni gitsin"; limits are only recognised in these two languages). Suggest rules only where they really help.'
+        '- Company rules go to all agents with every reply. Only the user makes them; you may suggest some in a plan, but only those the user ticks become rules. A rule with a token limit is enforced, e.g. "At most 250 tokens per message", "At most 50,000 tokens per request" or "Send at most 2,000 tokens of a chat to other departments" (in Turkish: "Her mesaj en fazla 250 token olsun", "Her istek en fazla 50.000 token harcasın", "Diğer departmanlara sohbetin en fazla 2.000 tokeni gitsin"; limits are only recognised in these two languages). Suggest rules only where they really help.'
       ].join('\n'),
       [
         'How you work:',
@@ -492,12 +492,12 @@ export class ConsultantService {
   }
 
   /** Keeps what the user decided about a plan so far. */
-  review(messageId: string, { parts, declinedRules, models }: PlanReview): ConsultantMessage {
+  review(messageId: string, { parts, rules = [], models }: PlanReview): ConsultantMessage {
     const { plan } = this.pending(messageId);
     const keys = new Set(planParts(plan).map((p) => p.key));
     const review: PlanReview = {
       parts: Object.fromEntries(Object.entries(parts).filter(([key]) => keys.has(key))),
-      declinedRules: declinedRules.filter((i) => i < plan.rules.length),
+      rules: rules.filter((i) => i < plan.rules.length),
       models
     };
     this.messages.setPlan(messageId, { ...plan, review }, 'pending');
@@ -522,8 +522,8 @@ export class ConsultantService {
     const { declined, open } = decisions(message.plan);
     if (open.length) throw new UserError('Accept or decline every part of the plan first.');
     if (declined.length) throw new UserError('You declined parts of this plan. Ask the consultant for a new one.');
-    const unwanted = message.plan.review?.declinedRules ?? [];
-    const plan: CompanyPlan = { ...withChosenModels(message.plan), rules: message.plan.rules.filter((_, i) => !unwanted.includes(i)) };
+    const ticked = message.plan.review?.rules ?? [];
+    const plan: CompanyPlan = { ...withChosenModels(message.plan), rules: message.plan.rules.filter((_, i) => ticked.includes(i)) };
     const workspace = transaction(this.db, () => {
       const target = message.workspaceId === null ? this.newCompany(plan, folder) : this.deps.services.workspaces.get(message.workspaceId);
       if (!target) throw new UserError('Workspace not found.');

@@ -125,13 +125,13 @@ const all = { rules: [0, 1], models: [] };
 /** Reviews a plan: accepts every part but those of the named agents. */
 function decide(message: ConsultantMessage, declined: string[] = [], more: Partial<PlanReview> = {}): void {
   const parts = Object.fromEntries(planParts(message.plan!).map((p) => [p.key, (declined.includes(p.agent ?? '') ? 'declined' : 'accepted') as PlanDecision]));
-  consultant.review(message.id, { parts, declinedRules: [], models: [], ...more });
+  consultant.review(message.id, { parts, rules: [], models: [], ...more });
 }
 
 /** Accepts all parts of a plan, with only these rules, and sets it up. */
 function setUp(id: string, { rules: wanted, models }: { rules: number[]; models: PlanReview['models'] }, folder?: string) {
   const message = [...consultant.list(null), ...app.workspaces.list().flatMap((w) => consultant.list(w.id))].find((m) => m.id === id)!;
-  if (message.planStatus === 'pending') decide(message, [], { declinedRules: message.plan!.rules.map((_, i) => i).filter((i) => !wanted.includes(i)), models });
+  if (message.planStatus === 'pending') decide(message, [], { rules: wanted, models });
   return consultant.apply(id, folder);
 }
 
@@ -261,7 +261,7 @@ describe('consultant', () => {
     const first = await ask(null, 'A shop', ['propose_plan', shop], 'One.');
     expect(() => consultant.apply(first.id, tmp)).toThrow('Accept or decline every part');
     const general = (await providers.list())[0]!;
-    decide(first, ['lead'], { declinedRules: [0], models: [{ department: 'Frontend', agent: 'ui', providerId: general.id, model: 'big-model' }] });
+    decide(first, ['lead'], { rules: [1], models: [{ department: 'Frontend', agent: 'ui', providerId: general.id, model: 'big-model' }] });
     expect(() => consultant.apply(first.id, tmp)).toThrow('You declined parts');
 
     const without = (coder: object, ui: object, extra: object[] = []) => ({
@@ -291,14 +291,24 @@ describe('consultant', () => {
 
     // The part that stayed the same is still accepted; the user decides again on the changed one.
     const second = consultant.list(null).at(-1)!;
-    expect(second).toMatchObject({ planStatus: 'pending', plan: { adjusted: ['department:0:0'], review: { parts: { 'department:1:0': 'accepted' }, declinedRules: [0] } } });
+    expect(second).toMatchObject({ planStatus: 'pending', plan: { adjusted: ['department:0:0'], review: { parts: { 'department:1:0': 'accepted' }, rules: [1] } } });
     expect(consultant.list(null).find((m) => m.id === first.id)!.planStatus).toBe('replaced');
     expect(() => consultant.apply(second.id, tmp)).toThrow('Accept or decline every part');
-    decide(second, [], { declinedRules: [0] });
+    decide(second, [], { rules: [1] });
     expect(() => consultant.revise(second.id)).toThrow('accepted the whole plan');
     const made = consultant.apply(second.id, tmp);
     expect(app.conversations.listByWorkspace(made.id).map((d) => agents.members(d.id).map((a) => `${a.name} ${a.model}`))).toEqual([['coder small-model'], ['ui big-model']]);
     expect(rules.list(made.id).map((r) => r.text)).toEqual(['Write tests.']);
+  });
+
+  it('makes only the rules the user ticked', async () => {
+    const first = await ask(null, 'A shop', ['propose_plan', shop], 'One.');
+    expect(first.plan!.rules).toHaveLength(2);
+    // As 0.7.0 saved it: the ticks of that version don't count as the user's choice.
+    const { rules: _, ...old } = { parts: Object.fromEntries(planParts(first.plan!).map((p) => [p.key, 'accepted' as const])), rules: [], models: [] };
+    consultant.review(first.id, old);
+    const made = consultant.apply(first.id, tmp);
+    expect(rules.list(made.id)).toEqual([]);
   });
 
   it('keeps decisions on changes to a company, and an answer without a plan leaves them as they are', async () => {

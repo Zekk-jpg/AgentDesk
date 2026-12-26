@@ -30,7 +30,7 @@ export function planParts(plan: CompanyPlan): PlanPart[] {
   ];
 }
 
-export const NO_REVIEW: PlanReview = { parts: {}, declinedRules: [], models: [] };
+export const NO_REVIEW: PlanReview = { parts: {}, rules: [], models: [] };
 
 /** The parts by what the user decided. */
 export function decisions(plan: CompanyPlan): { accepted: PlanPart[]; declined: PlanPart[]; open: PlanPart[] } {

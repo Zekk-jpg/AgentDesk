@@ -267,7 +267,7 @@ export function registerIpc(deps: IpcDeps): void {
   const planReview = z
     .object({
       parts: z.record(z.string().max(40), z.enum(['accepted', 'declined'])).refine((p) => Object.keys(p).length <= 1000),
-      declinedRules: z.array(z.number().int().min(0)).max(100),
+      rules: z.array(z.number().int().min(0)).max(100),
       models: z.array(z.object({ department: z.string().max(200), agent: z.string().max(100), providerId: id, model: z.string().max(200) }).strict()).max(500)
     })
     .strict();

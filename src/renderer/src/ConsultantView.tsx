@@ -243,8 +243,8 @@ function Messages({
 const agentKey = (department: string, agent: string) => `${department}\n${agent}`;
 
 /**
- * A proposed plan. The user accepts or declines each part, may choose other models and unticks
- * rules they don't want. With parts declined, the consultant is asked for a new plan.
+ * A proposed plan. The user accepts or declines each part, may choose other models and ticks
+ * the rules they want. With parts declined, the consultant is asked for a new plan.
  */
 function PlanCard({
   message,
@@ -261,6 +261,7 @@ function PlanCard({
   onSetUp(workspaceId: string): void;
 }) {
   const review = plan.review ?? NO_REVIEW;
+  const ticked = review.rules ?? [];
   const { declined, open: undecided } = decisions(plan);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -398,8 +399,8 @@ function PlanCard({
                   <input
                     type="checkbox"
                     disabled={!open || busy}
-                    checked={!review.declinedRules.includes(i)}
-                    onChange={(e) => save({ declinedRules: e.target.checked ? review.declinedRules.filter((x) => x !== i) : [...review.declinedRules, i] })}
+                    checked={ticked.includes(i)}
+                    onChange={(e) => save({ rules: e.target.checked ? [...ticked, i] : ticked.filter((x) => x !== i) })}
                   />
                 )}
                 <span>
@@ -409,7 +410,7 @@ function PlanCard({
               </label>
             );
           })}
-          {pending && <p className="muted small">Only the ones you leave ticked become rules.</p>}
+          {pending && <p className="muted small">Tick the ones you want. Only those become rules.</p>}
         </div>
       )}
       {error && <p className="error">{error}</p>}

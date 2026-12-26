@@ -141,8 +141,8 @@ export type PlanDecision = 'accepted' | 'declined';
 export interface PlanReview {
   /** By part key (see planParts); a part that isn't here is still open. */
   parts: Record<string, PlanDecision>;
-  /** Indexes of the rules they don't want. */
-  declinedRules: number[];
+  /** Indexes of the rules they ticked; no others become rules. Missing in reviews from 0.7.0. */
+  rules?: number[];
   /** Other models for new agents. */
   models: { department: string; agent: string; providerId: string; model: string }[];
 }

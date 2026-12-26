@@ -292,8 +292,9 @@ export function keepDecisions(before: CompanyPlan, plan: CompanyPlan): CompanyPl
     if (contentOf(old, was) === contentOf(plan, part)) kept[part.key] = 'accepted';
     else adjusted.push(part.key);
   }
-  const unwanted = (before.review?.declinedRules ?? []).map((i) => before.rules[i]?.text);
-  return { ...plan, adjusted, review: { ...NO_REVIEW, parts: kept, declinedRules: plan.rules.flatMap((r, i) => (unwanted.includes(r.text) ? [i] : [])) } };
+  const ticked = before.rules.filter((_, i) => before.review?.rules?.includes(i));
+  const isTicked = (rule: CompanyPlan['rules'][number]) => ticked.some((t) => t.text === rule.text && t.department === rule.department);
+  return { ...plan, adjusted, review: { ...NO_REVIEW, parts: kept, rules: plan.rules.flatMap((r, i) => (isTicked(r) ? [i] : [])) } };
 }
 
 /** Every model the plan gives to an agent. */
