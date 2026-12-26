@@ -182,8 +182,9 @@ Each phase ends with something that runs, with tests. Done: phases 1 to 6.
      installed copy is only read and must be closed. After that the two copies are separate. The package version is the app's with one
      added to the first part. Store policy 11.16 asks for a way to report AI content: "Report
      AI content" in a message's menu and under About opens a GitHub issue, with nothing of the
-     user's in it. Open: a run as an installed package, and whether the Store accepts an
-     individual account although cloud models need API keys (policy 10.8.3).
+     user's in it. The Store accepted 0.6.0 (package 1.6.0) from an individual account on
+     2026-12-25, for a private audience. Installed from the Store it runs with Smart App
+     Control on, and bringing over an installed copy's data worked.
 
 ### After phase 6: departments and workspace providers
 
