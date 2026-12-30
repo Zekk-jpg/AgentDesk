@@ -301,6 +301,13 @@ describe('consultant', () => {
     expect(rules.list(made.id).map((r) => r.text)).toEqual(['Write tests.']);
   });
 
+  it('is told to propose the whole team at once', async () => {
+    await ask(null, 'A shop', 'What does it sell?');
+    const system = model.requests.at(-1)!.system;
+    expect(system).toContain('every agent you mention belongs in the plan');
+    expect(system).toContain('only uses tokens, when someone writes to it');
+  });
+
   it('makes only the rules the user ticked', async () => {
     const first = await ask(null, 'A shop', ['propose_plan', shop], 'One.');
     expect(first.plan!.rules).toHaveLength(2);

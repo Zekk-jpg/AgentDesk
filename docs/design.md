@@ -268,8 +268,9 @@ Each phase ends with something that runs, with tests. Done: phases 1 to 6.
   it). Before that the user can choose other models and tick suggested rules. None are ticked at
   first, and only the ticked ones become the user's own rules. A newer plan replaces the one
   before.
-- The user decides how big a company is. The consultant proposes everyone the work can use, with
-  a reason for each agent, and the user accepts or declines each part: new agents, changed and
+- The user decides how big a company is. The consultant proposes the whole team at once,
+  also agents whose work starts later (an agent nobody writes to uses no tokens), with a reason
+  for each, and the user accepts or declines each part: new agents, changed and
   removed agents, renamed departments. A plan can only be set up with every part accepted. With
   parts declined, "Ask for a new plan" sends the review back; the new plan shares out the
   declined work or offers another way. AgentDesk itself checks that accepted parts are still in
