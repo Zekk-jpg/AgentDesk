@@ -1,4 +1,5 @@
 import OpenAI from 'openai';
+import { readModelInfo, type ModelInfo } from './modelInfo';
 import {
   ProviderError,
   type ChatMessage,
@@ -105,10 +106,14 @@ export class OpenAICompatibleProvider implements ChatProvider {
   }
 
   async listModels(signal?: AbortSignal): Promise<string[]> {
+    return (await this.describeModels(signal)).map((m) => m.id);
+  }
+
+  async describeModels(signal?: AbortSignal): Promise<ModelInfo[]> {
     try {
-      const ids: string[] = [];
-      for await (const model of this.client.models.list({ signal })) ids.push(model.id);
-      return ids.sort();
+      const models: ModelInfo[] = [];
+      for await (const model of this.client.models.list({ signal })) models.push(readModelInfo(model));
+      return models.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     } catch (error) {
       throw this.toProviderError(error, signal);
     }

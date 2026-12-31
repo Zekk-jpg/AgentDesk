@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ConsultantMessage, PlanDecision, PlanReview } from '../src/shared/domain';
 import { planParts } from '../src/shared/planParts';
+import { onlyId, type ModelInfo } from '../src/main/providers/modelInfo';
 import { limitIn } from '../src/shared/ruleLimit';
 import { migrate } from '../src/main/db/migrations';
 import { openSqlite, type Db } from '../src/main/db/sqlite';
@@ -34,6 +35,10 @@ class Scripted implements ChatProvider {
   async listModels() {
     return ['big-model', 'small-model', 'small-model:batch'];
   }
+  details: ModelInfo[] | null = null;
+  async describeModels() {
+    return this.details ?? (await this.listModels()).map(onlyId);
+  }
   /** What the model was told the last tool call gave. */
   lastResult(): string {
     return (this.requests.at(-1)!.messages.at(-1) as { results: { content: string }[] }).results[0]!.content;
@@ -43,6 +48,7 @@ class Scripted implements ChatProvider {
 let db: Db;
 let tmp: string;
 let model: Scripted;
+let catalogue: ModelInfo[] = [];
 let events: RecordingEventSink;
 let providers: ProviderService;
 let agents: AgentService;
@@ -54,7 +60,7 @@ const start = () =>
   new ConsultantService(
     db,
     events,
-    { services: app, agents, providers, rules, tasks: new TaskService(db, events), usage: () => ({ departments: [{ title: 'Backend', usage: { inputTokens: 1000, outputTokens: 234 } }] }) },
+    { services: app, agents, providers, catalogue: { models: async () => catalogue }, rules, tasks: new TaskService(db, events), usage: () => ({ departments: [{ title: 'Backend', usage: { inputTokens: 1000, outputTokens: 234 } }] }) },
     1
   );
 
@@ -99,6 +105,8 @@ const agent = (name: string, extra: object = {}) => ({
   model: 'small-model',
   file_access: 'write',
   reason: `Nobody else does ${name} work.`,
+  benchmark: 'coding',
+  min_score: 36,
   ...extra
 });
 
@@ -213,7 +221,7 @@ describe('consultant', () => {
       expect(system).toContain(part);
     }
     expect(system).not.toContain('secret-key');
-    expect(tools!.map((t) => t.name)).toEqual(['list_models', 'read_instructions', 'propose_plan']);
+    expect(tools!.map((t) => t.name)).toEqual(['list_benchmarks', 'list_models', 'read_instructions', 'propose_plan']);
 
     const answer = await ask(
       id,
@@ -306,6 +314,45 @@ describe('consultant', () => {
     const system = model.requests.at(-1)!.system;
     expect(system).toContain('every agent you mention belongs in the plan');
     expect(system).toContain('only uses tokens, when someone writes to it');
+  });
+
+  it('finds the cheapest model that is good enough, and shows the user its score and price', async () => {
+    const info = (id: string, score: number | null, input: number, more: Partial<ModelInfo> = {}): ModelInfo => ({ ...onlyId(id), scores: score === null ? {} : { coding: score, general: 70 - score }, price: { input, output: input * 5 }, tools: true, ...more });
+    model.details = [info('big-model', 60, 4), info('mid-model', 45, 1), info('small-model', 36, 0.1), info('weak-model', 20, 0.01), info('no-tools', 50, 0.01, { tools: false }), info('leaving', 50, 0.01, { ends: '2027-01-10' }), info('gift:free', 50, 0), info('untested', null, 0.01)];
+    const message = await ask(null, 'A shop', ['list_models', { provider: 'Router', benchmark: 'coding', min_score: 36 }], (request) => {
+      expect(model.lastResult().split('\n')).toEqual(['small-model | coding score 36 | $0.1 in / $0.5 out per 1M tokens', 'mid-model | coding score 45 | $1 in / $5 out per 1M tokens', 'big-model | coding score 60 | $4 in / $20 out per 1M tokens']);
+      return Promise.resolve({ stopReason: 'tool_use', text: '', toolCalls: [{ id: 'p', name: 'propose_plan', input: shop }], usage: null });
+    }, 'ok');
+    expect(message.plan!.departments[0]!.agents[0]).toMatchObject({ benchmark: 'coding', minScore: 36, modelFacts: { score: 36, price: { input: 0.1, output: 0.5 } } });
+    decide(message);
+    const made = consultant.apply(message.id, tmp);
+    expect(JSON.stringify(agents.members(app.conversations.listByWorkspace(made.id)[0]!.id))).not.toMatch(/modelFacts|minScore|benchmark|\$/);
+  });
+
+  it('shows how models score on each benchmark, and refuses a model that does not reach the score it names', async () => {
+    model.details = [{ ...onlyId('big-model'), scores: { coding: 60 } }, { ...onlyId('small-model'), scores: { coding: 30 } }];
+    const message = await ask(null, 'A shop', ['list_benchmarks', { provider: 'Router' }], (request) => {
+      expect(model.lastResult()).toMatch(/^coding \| Artificial Analysis Coding Agent Index \| best 60, .*this provider: 2 usable models, best 60$/);
+      return Promise.resolve({ stopReason: 'tool_use', text: '', toolCalls: [{ id: 'p', name: 'propose_plan', input: shop }], usage: null });
+    }, 'ok');
+    expect(model.lastResult()).toContain('needs a coding score of at least 36, but small-model has 30');
+    expect(message.plan).toBeNull();
+  });
+
+  it('knows the scores of models from providers that publish none, by their names', async () => {
+    catalogue = [
+      { ...onlyId('maker/big.model'), scores: { coding: 60 }, price: { input: 4, output: 20 } },
+      { ...onlyId('other/small'), weights: 'Other/Small-Model', scores: { general: 30 }, price: { input: 1, output: 5 } },
+      { ...onlyId('other/strongest'), scores: { general: 60 } }
+    ];
+    await ask(null, 'A shop', ['list_models', { provider: 'Router', benchmark: 'coding' }], 'ok');
+    expect(model.lastResult().split('\n')).toEqual(['big-model | coding score 60 | about $4 in / $20 out per 1M tokens', 'small-model | about $1 in / $5 out per 1M tokens']);
+  });
+
+  it('says when nothing is known about the models', async () => {
+    catalogue = [];
+    await ask(null, 'A shop', ['list_models', { provider: 'Router', min_score: 36 }], 'ok');
+    expect(model.lastResult()).toContain('no test scores');
   });
 
   it('makes only the rules the user ticked', async () => {

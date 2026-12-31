@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
-import type { CompanyPlan, ConsultantMessage, ConsultantSettings, PlanAgent, PlanDecision, PlanReview, Workspace } from '../../shared/domain';
+import type { Benchmark, CompanyPlan, ConsultantMessage, ConsultantSettings, PlanAgent, PlanDecision, PlanReview, Workspace } from '../../shared/domain';
 import { NO_REVIEW, decisions, partKey } from '../../shared/planParts';
 import { limitIn } from '../../shared/ruleLimit';
 import { describeLimit } from './limitText';
@@ -145,7 +145,8 @@ function ConsultantSetup({ settings, onDone }: { settings: ConsultantSettings; o
           <ModelPicker providerId={chosen} value={model} onChange={setModel} onPick={setModel} />
         </div>
         <span className="muted small">
-          {t('A strong model gives better advice. It gets this chat and the setup of the company you talk about (agents, rules, open tasks, token use), but not your files, the chats in the departments or your API keys.')}
+          {t('A strong model gives better advice. It gets this chat and the setup of the company you talk about (agents, rules, open tasks, token use), but not your files, the chats in the departments or your API keys.')}{' '}
+          {t("To compare models, AgentDesk reads test scores and prices from OpenRouter's public list; nothing of yours is sent there.")}
         </span>
         {error && <p className="error">{error}</p>}
         <div className="form-actions">
@@ -303,7 +304,7 @@ function PlanCard({
     return (
       <PlanAgentRow
         key={a.name}
-        agent={chosen ? { ...a, providerId: chosen.providerId, model: chosen.model } : a}
+        agent={chosen ? { ...a, providerId: chosen.providerId, model: chosen.model, modelFacts: undefined } : a}
         declined={pending && review.parts[key] === 'declined'}
         decision={decision(key, t('@{agent} in #{department}', { agent: a.name, department }))}
         providers={providers}
@@ -495,6 +496,41 @@ function Instructions({ text, label = t('Instructions') }: { text: string; label
   );
 }
 
+const BENCHMARK_LABEL: Record<Benchmark, Label> = {
+  general: 'Artificial Analysis intelligence score',
+  coding: 'Artificial Analysis coding agent score',
+  security: 'Artificial Analysis cyber score',
+  web: 'Design Arena website score',
+  mobile: 'Design Arena mobile app score',
+  games: 'Design Arena game score',
+  '3d': 'Design Arena 3D score',
+  charts: 'Design Arena chart score',
+  languages: 'Artificial Analysis multilingual score',
+  engineering: 'Artificial Analysis engineering score',
+  finance: 'Artificial Analysis finance score',
+  legal: 'Artificial Analysis legal score',
+  health: 'Artificial Analysis health score',
+  strategy: 'Artificial Analysis strategy score',
+  economics: 'Artificial Analysis economics score'
+};
+
+/** "Design Arena website score: needs at least 1300, this model has 1345 · $0.3 in / $1.2 out per 1M tokens" */
+function describeFit({ benchmark, minScore, modelFacts }: PlanAgent): string {
+  const price = modelFacts?.price;
+  const score = modelFacts?.score;
+  const scores = [
+    minScore != null && t('needs at least {score}', { score: minScore }),
+    score != null && t('this model has {score}', { score }),
+    score === null && t('this model has no score')
+  ].filter(Boolean);
+  return [
+    benchmark && scores.length > 0 && `${t(BENCHMARK_LABEL[benchmark])}: ${scores.join(', ')}`,
+    price && t(price.about ? 'about ${input} in / ${output} out per 1M tokens' : '${input} in / ${output} out per 1M tokens', { input: price.input, output: price.output })
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
 function PlanAgentRow({
   agent,
   declined,
@@ -517,6 +553,7 @@ function PlanAgentRow({
         <strong>@{agent.name}</strong> {agent.description}
       </div>
       {agent.reason && <div className="small">{agent.reason}</div>}
+      {(agent.minScore != null || agent.modelFacts) && <div className="muted small">{describeFit(agent)}</div>}
       <div className="muted small">
         {agent.model} ({providers.find((p) => p.id === agent.providerId)?.name ?? t('removed provider')}) · {t(ACCESS_LABEL[agent.toolAccess])}
         {agent.canRunCommands && ` · ${t('can ask to run commands')}`}

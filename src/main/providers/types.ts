@@ -1,3 +1,4 @@
+import type { ModelInfo } from './modelInfo';
 import type { ImageMime, ProviderKind, TokenUsage } from '../../shared/domain';
 
 export interface ToolSpec {
@@ -76,6 +77,8 @@ export interface ChatProvider {
   chat(request: ChatRequest): Promise<ChatResult>;
   /** Model ids the provider offers; also serves as a connection test. */
   listModels(signal?: AbortSignal): Promise<string[]>;
+  /** The same models with prices and test scores, where the provider gives them. */
+  describeModels?(signal?: AbortSignal): Promise<ModelInfo[]>;
 }
 
 export interface ProviderConfig {

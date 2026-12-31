@@ -7,6 +7,9 @@ over the network only:
   model server on your own computer), with the content needed for each request: your messages
   and attachments, instructions and rules, and what agents read, such as project files or the
   output of commands. What those providers do with it is governed by their own terms;
+- to OpenRouter's public model list (openrouter.ai), when the consultant compares models of a
+  provider that doesn't publish test scores itself. The request contains no key and nothing you
+  wrote, but as with any web request OpenRouter can see your IP address;
 - to GitHub, to check for and download new versions of AgentDesk. Automatic checks can be
   turned off in Settings → About → Updates ("Check automatically"). Copies from the Microsoft
   Store don't do this: the Store updates them;

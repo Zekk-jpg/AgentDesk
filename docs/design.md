@@ -295,8 +295,20 @@ Each phase ends with something that runs, with tests. Done: phases 1 to 6.
 - When a plan renames a department, "#Old name" becomes the new one in all agents' instructions.
 - "Who works with whom" becomes part of the new agents' instructions; how to write to other
   departments is something AgentDesk tells every agent anyway.
-- Models: `list_models` gives the ids of the workspace's own providers and the general ones.
-  Prices aren't known to AgentDesk, so the consultant is told to say so.
+- Models: `list_models` gives the ids of the workspace's own providers and the general ones, with
+  what is known about each: score on a benchmark, price and context size. For each agent the
+  consultant picks the benchmark that tests its kind of work, decides the score the work needs
+  (`list_benchmarks` shows how tested models do), and takes the cheapest suitable model that
+  reaches it. A proposed model known to score lower goes back to the consultant. The card shows
+  the benchmark, both scores and the price. Only the consultant sees prices: agents still don't.
+- Scores stay on their benchmark's own scale, so the user can look them up, and are never compared
+  across benchmarks: Artificial Analysis (coding agents, security, languages, professional fields,
+  and general intelligence for everything else) and Design Arena (websites, mobile apps, games,
+  3D, charts; Elo).
+- The scores don't depend on the provider. OpenRouter's list has them; for other providers
+  `ModelCatalogue` reads OpenRouter's public list (no key, nothing of the user's) when the
+  consultant needs it, and models are matched by name. A model that isn't found has no score, and
+  the consultant says so and leaves the choice to the user.
 - It sees a company's departments, agents, rules, open tasks and token use, because the user
   wants advice on them (agents still don't see totals). It does not see project files,
   what is written in the departments, or keys. It can't propose deleting departments or rules:

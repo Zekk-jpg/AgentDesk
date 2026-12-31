@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { CompanyPlan, ConsultantMessage, ConsultantSettings, PlanAgent, PlanReview, TokenUsage, Workspace } from '../../shared/domain';
+import { BENCHMARKS, type CompanyPlan, type ConsultantMessage, type ConsultantSettings, type PlanAgent, type PlanReview, type TokenUsage, type Workspace } from '../../shared/domain';
 import { decisions, planParts } from '../../shared/planParts';
 import { define, parseTextualToolCall, prepareCall, toolSpecs, type ToolContext, type ToolDef, type ToolOutcome } from '../agent/tools';
 import { transaction, type Db } from '../db/sqlite';
@@ -10,7 +10,9 @@ import { sameTitle } from './addresses';
 import { describeAccess, type AgentService } from './agentService';
 import type { AppServices } from './appServices';
 import { describeNow } from './clock';
-import { describePart, instructionsFor, keepDecisions, planInput, planModels, reviewProblems, toPlan, withChosenModels, type CompanyNow, type UsableProvider } from './companyPlan';
+import type { ModelCatalogue } from '../providers/modelCatalogue';
+import { describeBenchmarks, describeModel, hasScores, reaching, withCatalogue, type ModelInfo } from '../providers/modelInfo';
+import { BENCHMARKS_HELP, describePart, instructionsFor, keepDecisions, planInput, planModels, reviewProblems, toPlan, withChosenModels, type CompanyNow, type UsableProvider } from './companyPlan';
 import { UserError } from './errors';
 import type { EventSink } from './events';
 import type { ProviderService } from './providerService';
@@ -23,7 +25,8 @@ const MAX_MESSAGE_LENGTH = 100_000;
 const MAX_STEPS = 15;
 /** The newest part of the chat that is sent, in characters. */
 const MAX_CHAT_CHARS = 80_000;
-const MAX_MODELS_SHOWN = 150;
+const MAX_MODELS_SHOWN = 80;
+const MAX_FITTING_SHOWN = 25;
 const MODELS_FRESH_MS = 10 * 60 * 1000;
 /** How much of each agent's instructions the overview of a company shows. */
 const INSTRUCTIONS_SHOWN = 600;
@@ -34,6 +37,8 @@ export interface ConsultantDeps {
   services: AppServices;
   agents: AgentService;
   providers: ProviderService;
+  /** Test scores of models whose provider has none. */
+  catalogue: Pick<ModelCatalogue, 'models'>;
   rules: WorkspaceRules;
   tasks: TaskService;
   /** Tokens a workspace's departments used. */
@@ -44,17 +49,24 @@ const count = (n: number) => n.toLocaleString('en-US');
 const add = (a: TokenUsage | null, b: TokenUsage | null): TokenUsage | null =>
   a && b ? { inputTokens: a.inputTokens + b.inputTokens, outputTokens: a.outputTokens + b.outputTokens } : (a ?? b);
 
+interface KnownModels {
+  models: ModelInfo[];
+  /** All models with scores, whoever offers them. */
+  tested: ModelInfo[];
+}
+
 /**
  * The consultant helps the user set up and run their companies (workspaces). It talks with
  * the user and proposes plans; only the user can have one set up. It has no access to project
- * files, chats, keys or prices.
+ * files, chats or keys. It sees what models cost, to choose cheap ones that are good enough;
+ * the companies' agents never do.
  */
 export class ConsultantService {
   private readonly messages: ConsultantRepository;
   private readonly settingsStore: SettingsRepository;
   /** Answers being written, by chat (workspace id, or '' for a new company). */
   private readonly running = new Map<string, { abort: AbortController; done: Promise<void> }>();
-  private readonly modelLists = new Map<string, { at: number; models: string[] }>();
+  private readonly modelLists = new Map<string, { at: number } & KnownModels>();
   private closed = false;
 
   constructor(
@@ -218,7 +230,7 @@ export class ConsultantService {
 
         const results: ToolResult[] = [];
         for (const call of calls) {
-          activity = call.name === 'propose_plan' ? 'Checking the plan…' : call.name === 'list_models' ? 'Looking at the models…' : 'Looking at the company…';
+          activity = call.name === 'propose_plan' ? 'Checking the plan…' : call.name === 'list_models' || call.name === 'list_benchmarks' ? 'Looking at the models…' : 'Looking at the company…';
           flush();
           const outcome = await prepareCall(tools, {} as ToolContext, call.name, call.input).run();
           if (call.name === 'propose_plan' && outcome.ok) proposed = true;
@@ -288,13 +300,18 @@ export class ConsultantService {
     });
   }
 
-  private async models(providerId: string): Promise<string[]> {
+  private async models(providerId: string): Promise<KnownModels> {
     const cached = this.modelLists.get(providerId);
-    if (cached && Date.now() - cached.at < MODELS_FRESH_MS) return cached.models;
+    if (cached && Date.now() - cached.at < MODELS_FRESH_MS) return cached;
     // Batch variants (OpenRouter's ":batch") answer hours later, so no agent can work with them.
-    const models = (await this.deps.providers.listModels(providerId)).filter((m) => !m.endsWith(':batch'));
-    this.modelLists.set(providerId, { at: Date.now(), models });
-    return models;
+    const own = (await this.deps.providers.describeModels(providerId)).filter((m) => !m.id.endsWith(':batch'));
+    // A provider that has scores (OpenRouter) needs no catalogue.
+    const catalogue = hasScores(own) ? null : await this.deps.catalogue.models();
+    // Anthropic and OpenAI cost the same there; what other servers charge isn't known.
+    const listPrices = this.deps.providers.repository.get(providerId)?.kind !== 'openai-compatible';
+    const known = { at: Date.now(), models: catalogue ? withCatalogue(own, catalogue, listPrices) : own, tested: catalogue ?? own };
+    this.modelLists.set(providerId, known);
+    return known;
   }
 
   private company(workspaceId: string | null): CompanyNow | null {
@@ -313,20 +330,39 @@ export class ConsultantService {
       if (!found) throw new UserError(`There is no provider "${label}". Available: ${usable.map((p) => p.label).join(', ') || 'none'}.`);
       return found;
     };
-    const listModels = define({
-      name: 'list_models',
-      description: 'The models a provider offers, by id. Providers such as OpenRouter have hundreds: narrow with search (all its words must occur in the id).',
-      schema: z.object({ provider: z.string(), search: z.string().default('') }),
+    const noScores = (label: string): ToolOutcome => ({
+      ok: true,
+      content: `There are no test scores for the models of ${label}. List them without min_score, propose what you know to be suitable with min_score null, and tell the user that there is no data on these models so the choice is theirs.`,
+      summary: 'no scores'
+    });
+    const listBenchmarks = define({
+      name: 'list_benchmarks',
+      description: 'The independent benchmarks models are compared by, each with its own scale: how all tested models score, and the best model of this provider. Look here before you decide which score a job needs.',
+      schema: z.object({ provider: z.string() }),
       group: 'team',
       target: (i) => i.provider,
       run: async (_ctx, input): Promise<ToolOutcome> => {
         const provider = byLabel(input.provider);
-        const words = input.search.toLowerCase().split(/\s+/).filter(Boolean);
-        const all = await this.models(provider.id);
-        const found = all.filter((m) => words.every((w) => m.toLowerCase().includes(w)));
-        const more = found.length > MAX_MODELS_SHOWN ? `\n(${found.length - MAX_MODELS_SHOWN} more: narrow the search)` : '';
-        const content = found.length ? `${found.slice(0, MAX_MODELS_SHOWN).join('\n')}${more}` : `None of its ${all.length} models match.`;
-        return { ok: true, content, summary: `${found.length} models` };
+        const { models, tested } = await this.models(provider.id);
+        return hasScores(models) ? { ok: true, content: describeBenchmarks(tested, models), summary: 'shown' } : noScores(provider.label);
+      }
+    });
+    const listModels = define({
+      name: 'list_models',
+      description: 'The models a provider offers, by id. Providers such as OpenRouter have hundreds: narrow with search (all its words must occur in the id). With what is known of each: its score on the benchmark, price, context size. With min_score: only models with at least that score that suit agents, cheapest first.',
+      schema: z.object({ provider: z.string(), search: z.string().default(''), benchmark: z.enum(BENCHMARKS).default('general').describe(BENCHMARKS_HELP), min_score: z.number().min(0).optional().describe('On the benchmark\'s own scale.') }),
+      group: 'team',
+      target: (i) => i.provider,
+      run: async (_ctx, { search, benchmark, min_score: min, ...input }): Promise<ToolOutcome> => {
+        const provider = byLabel(input.provider);
+        const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+        const { models: all } = await this.models(provider.id);
+        if (min !== undefined && !hasScores(all)) return noScores(provider.label);
+        const limit = min === undefined ? MAX_MODELS_SHOWN : MAX_FITTING_SHOWN;
+        const found = (min === undefined ? all : reaching(all, benchmark, min)).filter((m) => words.every((w) => m.id.toLowerCase().includes(w)));
+        const more = found.length > limit ? `\n(${found.length - limit} more: narrow the search)` : '';
+        const none = `None of its ${all.length} models match.${min === undefined ? '' : ' Try a lower min_score, or the general benchmark (with a score on its own scale).'}`;
+        return { ok: true, content: found.length ? `${found.slice(0, limit).map((m) => describeModel(m, benchmark)).join('\n')}${more}` : none, summary: `${found.length} models` };
       }
     });
     const readInstructions = define({
@@ -352,14 +388,24 @@ export class ConsultantService {
         const plan = before ? keepDecisions(before, proposed) : proposed;
         if (before && reviewed) problems.push(...reviewProblems(before, plan));
         const unchecked = new Set<string>();
+        const proposedAgents = [...plan.departments.flatMap((d) => d.agents), ...plan.newAgents.map((n) => n.agent)];
         for (const { providerId, model } of [...planModels(plan), ...this.changedModels(workspaceId, plan)]) {
           const provider = usable.find((p) => p.id === providerId);
           if (!provider) continue; // already among the problems, or an agent without a provider
           try {
-            if (!(await this.models(provider.id)).includes(model)) problems.push(`${provider.label} has no model "${model}": take an exact id from list_models.`);
+            if (!(await this.models(provider.id)).models.some((m) => m.id === model)) problems.push(`${provider.label} has no model "${model}": take an exact id from list_models.`);
           } catch {
             unchecked.add(provider.label);
           }
+        }
+        for (const agent of proposedAgents) {
+          const info = this.modelLists.get(agent.providerId)?.models.find((m) => m.id === agent.model);
+          if (!info) continue; // a problem already, or its provider can't be reached
+          const score = agent.benchmark && info.scores[agent.benchmark];
+          if (score !== undefined && agent.minScore != null && score < agent.minScore) {
+            problems.push(`@${agent.name} needs a ${agent.benchmark} score of at least ${agent.minScore}, but ${agent.model} has ${score}: take a model that reaches it, or correct min_score.`);
+          }
+          agent.modelFacts = { score: score ?? null, price: info.price };
         }
         if (problems.length) throw new UserError(`The plan was not shown. Correct this and call propose_plan again:\n- ${[...new Set(problems)].join('\n- ')}`);
         signal.throwIfAborted();
@@ -376,7 +422,7 @@ export class ConsultantService {
         };
       }
     });
-    return [listModels, ...(workspaceId === null ? [] : [readInstructions]), proposePlan] as ToolDef<z.ZodType>[];
+    return [listBenchmarks, listModels, ...(workspaceId === null ? [] : [readInstructions]), proposePlan] as ToolDef<z.ZodType>[];
   }
 
   /** Models existing agents get from the plan, with the provider they will use. */
@@ -424,7 +470,9 @@ export class ConsultantService {
         '- Give each agent clear responsibilities that don\'t overlap, and instructions that are specific to this project: what it owns, how it should work, when it is done. No filler.',
         '- Plan how the departments work together: who owns what the others depend on (such as an API contract), who asks whom, and who answers for each department.',
         '- Give write access only to agents that change files, and commands only to those that build or test.',
-        '- Choose models only from what list_models shows for the providers below; never write an id from memory. Look at the provider\'s models before you propose any. Match the model to the job: a strong one for hard work, a small fast one for simple work, and say why in a few words. You don\'t see prices: say so if asked, and don\'t guess them. If you don\'t know a model, say that.',
+        '- Choose models only from what list_models shows for the providers below; never write an id from memory. Look at the provider\'s models before you propose any. If you don\'t know a model, say that.',
+        '- Match every agent\'s model to its work, to keep the user\'s costs down. First pick the benchmark that tests what its work mostly is, and see with list_benchmarks how models score on it. Then decide the score the work needs at least (min_score), on that benchmark\'s own scale and honestly: most work doesn\'t need the best, but mistakes in architecture, security or core code are expensive. Then call list_models with that benchmark and min_score and choose one of the models that reach it: the cheapest that suits the job. Take a dearer one only for a reason, and give it in "reason". Scores of different benchmarks can\'t be compared, so name the benchmark when you mention one. If no model tested for the work will do, use the general benchmark. If several providers can be used, compare them. Where nothing is known about a provider\'s models, say so to the user and leave the choice to them; don\'t guess scores or prices. If the user asks for a certain model, use it, with a min_score it reaches.',
+        '- Prices are for the user only: never put them in an agent\'s instructions or role, or in rules.',
         '- When a plan renames a department, AgentDesk itself puts the new name into all agents\' instructions ("#Old" becomes "#New"), so don\'t change them for that.',
         '- Never say something is set up unless AgentDesk says so. To change a plan, propose the complete new one.',
         '- Departments and rules can only be deleted by the user, in the app. You can\'t see project files, what is written in the departments, or API keys.',
@@ -561,7 +609,7 @@ export class ConsultantService {
       if (!found) throw new UserError(`There is no @${agent} in #${name} any more. Ask the consultant for a new plan.`);
       return found;
     };
-    const create = (name: string, { instructions, reason: _reason, ...fields }: PlanAgent) =>
+    const create = (name: string, { instructions, reason: _reason, benchmark: _benchmark, minScore: _score, modelFacts: _facts, ...fields }: PlanAgent) =>
       agents.create(department(name), { ...fields, systemPrompt: instructionsFor(plan, name, { ...fields, instructions }), canRunCommands: fields.canRunCommands && fields.toolAccess === 'write' });
 
     // Found under their present names first: the plan may swap names.

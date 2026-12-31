@@ -343,6 +343,23 @@ describe('OpenAI-compatible adapter', () => {
     expect(calls[0]!.headers.get('authorization')).toBe('Bearer sk-test');
   });
 
+  it('reads prices, scores and tool support from a model list that has them', async () => {
+    const data = [
+      { id: 'b/plain', object: 'model' },
+      { id: 'a/full', pricing: { prompt: '0.0000003', completion: '0.0000012' }, benchmarks: { artificial_analysis: { intelligence_index: 44, legal_index: null }, design_arena: [{ arena: 'models', category: 'website', elo: 1300 }] }, context_length: 1000, architecture: { input_modalities: ['text', 'image'] }, supported_parameters: ['tools'], expiration_date: null },
+      { id: 'c/router', pricing: { prompt: '-1', completion: '-1' }, benchmarks: null, supported_parameters: [], expiration_date: '2027-01-10' }
+    ];
+    const { fetchFn } = fakeFetch(() => new Response(JSON.stringify({ object: 'list', data }), { headers: { 'content-type': 'application/json' } }));
+    const provider = createProvider({ kind: 'openai-compatible', baseUrl: 'http://localhost:1/v1', apiKey: 'k', fetch: fetchFn });
+    const none = { price: null, scores: {}, tools: null, images: null, context: null, ends: null, weights: null };
+    expect(await provider.describeModels!()).toEqual([
+      { ...none, id: 'a/full', price: { input: 0.3, output: 1.2 }, scores: { general: 44, web: 1300 }, tools: true, images: true, context: 1000 },
+      { ...none, id: 'b/plain' },
+      { ...none, id: 'c/router', tools: false, ends: '2027-01-10' }
+    ]);
+    expect(await provider.listModels()).toEqual(['a/full', 'b/plain', 'c/router']);
+  });
+
   it('needs a key for OpenAI and a base URL for other servers', () => {
     expect(() => createProvider({ kind: 'openai', baseUrl: null, apiKey: null })).toThrow('No API key is set');
     expect(() => createProvider({ kind: 'openai-compatible', baseUrl: null, apiKey: 'k' })).toThrow('needs a base URL');

@@ -133,7 +133,20 @@ export interface PlanAgent {
   canRunCommands: boolean;
   /** Why the company needs it; missing in plans from before 0.7. */
   reason?: string;
+  /** The benchmark its model is chosen by; missing in plans from 0.7.1 and before. */
+  benchmark?: Benchmark;
+  /** The score its work needs, on that benchmark's own scale; null if no scores are known. */
+  minScore?: number | null;
+  /** What is known about the proposed model, for the user; not kept with the agent. The score is on `benchmark`; null if it wasn't tested. */
+  modelFacts?: { score: number | null; price: { input: number; output: number; about?: true } | null };
 }
+
+/** Independent benchmarks models are compared by, named after the work they test. Each has its own scale. */
+export const BENCHMARKS = [
+  'general', 'coding', 'security', 'web', 'mobile', 'games', '3d', 'charts',
+  'languages', 'engineering', 'finance', 'legal', 'health', 'strategy', 'economics'
+] as const;
+export type Benchmark = (typeof BENCHMARKS)[number];
 
 export type PlanDecision = 'accepted' | 'declined';
 

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { Agent, CompanyPlan, Conversation, PlanAgent, PlanDecision } from '../../shared/domain';
+import { BENCHMARKS, type Agent, type CompanyPlan, type Conversation, type PlanAgent, type PlanDecision } from '../../shared/domain';
 import { NO_REVIEW, decisions, planParts, type PlanPart } from '../../shared/planParts';
 import { limitIn, limitProblem } from '../../shared/ruleLimit';
 import { sameTitle } from './addresses';
@@ -9,13 +9,18 @@ import { MAX_RULE_LENGTH } from './workspaceRules';
 const department = z.string().min(1).max(120).describe('Department name, without #. Any letters, e.g. "Arayüz".');
 const agentName = z.string().min(1).max(60).describe('Name used as @mention: starts with a letter; only a-z, A-Z, 0-9, "-" and "_"; max 32.');
 
+export const BENCHMARKS_HELP =
+  'The benchmark that tests what the work mostly is. coding: writing, testing or reviewing software (also backend and databases); security: finding and fixing vulnerabilities; web: how websites and interfaces look and work; mobile: mobile apps; games: game development; 3d: 3D scenes; charts: showing data; languages: translation and writing in languages other than English; engineering: technical engineering other than software; finance, legal, health, strategy (business and operations), economics: those fields; general: anything else, such as coordinating, planning and writing.';
+
 const agentShape = {
   name: agentName,
   description: z.string().max(500).describe('Its role in one line; its colleagues see it.'),
   instructions: z.string().max(20_000).describe('What it is responsible for and how it should work.'),
   reason: z.string().min(1).max(500).describe('For the user, who accepts or declines each agent: what they get from it, and what nobody does without it. One sentence.'),
   provider: z.string().max(500).describe('Provider name, as listed.'),
-  model: z.string().min(1).max(200).describe('Exact model id from list_models.'),
+  benchmark: z.enum(BENCHMARKS).describe(BENCHMARKS_HELP),
+  min_score: z.number().min(0).nullable().describe('The score on that benchmark this agent\'s work needs, on the benchmark\'s own scale (see list_benchmarks). Null only if no scores are known for the provider\'s models.'),
+  model: z.string().min(1).max(200).describe('Exact model id from list_models: the cheapest suitable one with at least min_score.'),
   file_access: z.enum(['none', 'read', 'write']).describe('What it may do with the project\'s files.'),
   can_run_commands: z.boolean().default(false).describe('May ask to run shell commands such as tests (needs write access).')
 };
@@ -105,7 +110,9 @@ export function toPlan(raw: z.infer<typeof planInput>, company: CompanyNow | nul
     model: a.model.trim(),
     toolAccess: a.file_access,
     canRunCommands: a.can_run_commands,
-    reason: a.reason.trim()
+    reason: a.reason.trim(),
+    benchmark: a.benchmark,
+    minScore: a.min_score
   });
 
   const plan: CompanyPlan = {
@@ -223,7 +230,7 @@ export function toPlan(raw: z.infer<typeof planInput>, company: CompanyNow | nul
 export function withChosenModels({ review, adjusted: _adjusted, ...plan }: CompanyPlan): CompanyPlan {
   const choose = (department: string, agent: PlanAgent): PlanAgent => {
     const other = review?.models.find((m) => m.department === department && m.agent === agent.name);
-    return other ? { ...agent, providerId: other.providerId, model: other.model } : agent;
+    return other ? { ...agent, providerId: other.providerId, model: other.model, modelFacts: undefined } : agent;
   };
   return {
     ...plan,
@@ -250,7 +257,7 @@ const agentOf = (plan: CompanyPlan, part: PlanPart): PlanAgent | undefined =>
 function contentOf(plan: CompanyPlan, part: PlanPart): string {
   const agent = agentOf(plan, part);
   if (agent) {
-    const { reason: _reason, ...set } = agent;
+    const { reason: _reason, benchmark: _benchmark, minScore: _score, modelFacts: _facts, ...set } = agent;
     return JSON.stringify({ ...set, instructions: instructionsFor(plan, part.department, agent) });
   }
   const i = Number(part.key.split(':')[1]);

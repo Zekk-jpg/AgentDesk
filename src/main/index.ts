@@ -22,6 +22,7 @@ import { ProviderService } from './services/providerService';
 import { storeDataDir } from './services/storePackage';
 import { TaskService } from './services/taskService';
 import { UpdateService, type Updater } from './services/updateService';
+import { ModelCatalogue } from './providers/modelCatalogue';
 import type { EventSink } from './services/events';
 import { WorkspaceRules } from './services/workspaceRules';
 
@@ -196,6 +197,7 @@ if (!app.requestSingleInstanceLock()) {
       services,
       agents,
       providers,
+      catalogue: new ModelCatalogue(),
       rules: workspaceRules,
       tasks,
       usage: (id) => agentRunner.usage(id)

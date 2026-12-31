@@ -1,6 +1,7 @@
 import type { LocalServerStatus, Provider, ProviderKind } from '../../shared/domain';
 import type { Db } from '../db/sqlite';
 import { ProviderError, type ChatProvider, type ProviderFactory } from '../providers';
+import { onlyId, type ModelInfo } from '../providers/modelInfo';
 import { ProviderRepository, type ProviderRecord } from '../repositories/providerRepository';
 import { WorkspaceRepository } from '../repositories/workspaceRepository';
 import { cleanName } from './appServices';
@@ -215,9 +216,20 @@ export class ProviderService {
 
   /** Lists the provider's models; doubles as a connection test. */
   async listModels(id: string): Promise<string[]> {
+    return this.askForModels(id, (provider, signal) => provider.listModels(signal));
+  }
+
+  /** The provider's models with what it says about them. */
+  async describeModels(id: string): Promise<ModelInfo[]> {
+    return this.askForModels(id, async (provider, signal) =>
+      provider.describeModels ? provider.describeModels(signal) : (await provider.listModels(signal)).map(onlyId)
+    );
+  }
+
+  private async askForModels<T>(id: string, ask: (provider: ChatProvider, signal: AbortSignal) => Promise<T>): Promise<T> {
     const provider = await this.resolve(id);
     try {
-      return await provider.listModels(AbortSignal.timeout(MODEL_LIST_TIMEOUT_MS));
+      return await ask(provider, AbortSignal.timeout(MODEL_LIST_TIMEOUT_MS));
     } catch (error) {
       if (error instanceof Error && error.name === 'TimeoutError') throw new ProviderError('The provider did not answer in time.');
       throw error;
