@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { errorText } from './data';
+import { t } from './i18n';
 
 /** Providers such as OpenRouter list hundreds of models; the rest appears as the search narrows. */
 const MAX_SHOWN = 100;
@@ -36,14 +37,14 @@ export function ModelPicker({
     setNote(null);
     if (!providerId) return;
     let stale = false;
-    setNote('Loading models…');
+    setNote(t('Loading models…'));
     window.agentDesk.providers.listModels(providerId).then(
       (found) => {
         if (stale) return;
         setModels(found);
-        setNote(found.length ? null : 'The provider listed no models; type the model name.');
+        setNote(found.length ? null : t('The provider listed no models; type the model name.'));
       },
-      (err: unknown) => !stale && setNote(`Couldn't load models: ${errorText(err)}`)
+      (err: unknown) => !stale && setNote(t("Couldn't load models: {error}", { error: errorText(err) }))
     );
     return () => {
       stale = true;
@@ -84,7 +85,7 @@ export function ModelPicker({
 
   return (
     <div className="model-picker">
-      <label htmlFor={id}>Model</label>
+      <label htmlFor={id}>{t('Model')}</label>
       <input
         id={id}
         role="combobox"
@@ -94,7 +95,7 @@ export function ModelPicker({
         autoComplete="off"
         spellCheck={false}
         value={value}
-        placeholder={models.length ? `Search ${models.length} models…` : 'Model name'}
+        placeholder={models.length ? t('Search {n} models…', { n: models.length }) : t('Model name')}
         onFocus={() => setOpen(true)}
         onClick={() => setOpen(true)}
         onBlur={close}
@@ -107,7 +108,7 @@ export function ModelPicker({
         }}
       />
       {open && shown.length > 0 && (
-        <ul id={`${id}-list`} className="model-list" role="listbox" aria-label="Models" ref={list}>
+        <ul id={`${id}-list`} className="model-list" role="listbox" aria-label={t('Models')} ref={list}>
           {shown.map((model, i) => (
             <li
               key={model}
@@ -123,13 +124,13 @@ export function ModelPicker({
           ))}
           {matches.length > shown.length && (
             <li className="muted small" role="presentation">
-              {matches.length - shown.length} more: type to search
+              {t('{n} more: type to search', { n: matches.length - shown.length })}
             </li>
           )}
         </ul>
       )}
       {open && typed && models.length > 0 && matches.length === 0 && (
-        <span className="muted small">Not in the provider's list; it is used as typed.</span>
+        <span className="muted small">{t("Not in the provider's list; it is used as typed.")}</span>
       )}
       {note && <span className="muted small">{note}</span>}
     </div>

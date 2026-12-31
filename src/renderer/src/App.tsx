@@ -7,6 +7,7 @@ import { cacheWorkspace, errorText, useAppEvents, useConversations, useWorkspace
 import { RightPanel, type PanelTab } from './RightPanel';
 import { SettingsView } from './SettingsView';
 import { Sidebar } from './Sidebar';
+import { rich, t, useLanguage } from './i18n';
 
 export interface Selection {
   workspaceId: string | null;
@@ -25,6 +26,7 @@ function loadSelection(): Selection {
 }
 
 export function App() {
+  useLanguage(); // draws everything again when the language changes
   const [selection, setSelection] = useState<Selection>(loadSelection);
   const [page, setPage] = useState<'chat' | 'consultant' | 'settings'>('chat');
   /** The company the consultant is asked about; null for a new one. */
@@ -139,19 +141,21 @@ export function App() {
 function EmptyState({ hasWorkspaces, onAddWorkspace, onConsult }: { hasWorkspaces: boolean; onAddWorkspace(): void; onConsult(): void }) {
   return (
     <div className="empty">
-      <h1>Welcome to AgentDesk</h1>
+      <h1>{t('Welcome to AgentDesk')}</h1>
       <p className="muted">
         {hasWorkspaces
-          ? 'Choose a department on the left, or add another project folder.'
-          : 'Add a project folder as a workspace to get started. Your files stay where they are.'}
+          ? t('Choose a department on the left, or add another project folder.')
+          : t('Add a project folder as a workspace to get started. Your files stay where they are.')}
       </p>
-      <button onClick={() => void onAddWorkspace()}>Add workspace…</button>
+      <button onClick={() => void onAddWorkspace()}>{t('Add workspace…')}</button>
       <p className="muted small empty-consult">
-        Or{' '}
-        <button className="link-btn small" onClick={onConsult}>
-          describe your project to the consultant
-        </button>
-        , who proposes departments and agents for it.
+        {rich('Or {link}, who proposes departments and agents for it.', {
+          link: (
+            <button className="link-btn small" onClick={onConsult}>
+              {t('describe your project to the consultant')}
+            </button>
+          )
+        })}
       </p>
       {!hasWorkspaces && <ImportInstalled />}
     </div>
@@ -165,13 +169,12 @@ function ImportInstalled() {
   if (!available.data) return null;
   return (
     <div className="import-card">
-      <strong>AgentDesk is already on this computer</strong>
+      <strong>{t('AgentDesk is already on this computer')}</strong>
       <p className="muted small">
-        Bring over its workspaces, chats, agents, rules, settings and API keys. They replace what is set up in this copy. The installed copy
-        keeps its own data, and from then on the two are separate.
+        {t('Bring over its workspaces, chats, agents, rules, settings and API keys. They replace what is set up in this copy. The installed copy keeps its own data, and from then on the two are separate.')}
       </p>
       <button disabled={bring.isPending || bring.isSuccess} onClick={() => bring.mutate()}>
-        {bring.isPending || bring.isSuccess ? 'Restarting…' : 'Bring over and restart'}
+        {bring.isPending || bring.isSuccess ? t('Restarting…') : t('Bring over and restart')}
       </button>
       {bring.error && <p className="error small">{errorText(bring.error)}</p>}
     </div>

@@ -3,15 +3,16 @@ import type { ApplyResult, ChangeSet, ChangeSetDetail, ChangeSetStatus, Conflict
 import { errorText, useChangeSet, useChangeSets, useConversations } from './data';
 import { countChanges, diffLines, toHunks, type DiffLine } from '../../shared/diff';
 import { CommitChangeSet, GitBar } from './GitPanel';
+import { known, locale, t, type Label } from './i18n';
 
-const STATUS_LABEL: Record<ChangeSetStatus, string> = {
+const STATUS_LABEL: Record<ChangeSetStatus, Label> = {
   pending: 'Waiting for review',
   applied: 'Applied',
   rejected: 'Rejected',
   reverted: 'Reverted'
 };
 
-const KIND_LABEL: Record<FileChangeKind, string> = { create: 'new', modify: 'changed', delete: 'deleted' };
+const KIND_LABEL: Record<FileChangeKind, Label> = { create: 'new', modify: 'changed', delete: 'deleted' };
 
 export function ChangesPanel({
   workspace,
@@ -33,8 +34,9 @@ export function ChangesPanel({
       <>
         <GitBar workspaceId={workspace.id} />
         <p className="muted">
-          No changes yet. When an agent edits files, its changes appear here for you to review
-          {workspace.approvalMode === 'approval' ? ' before anything is written.' : '.'}
+          {workspace.approvalMode === 'approval'
+            ? t('No changes yet. When an agent edits files, its changes appear here for you to review before anything is written.')
+            : t('No changes yet. When an agent edits files, its changes appear here for you to review.')}
         </p>
       </>
     );
@@ -71,19 +73,19 @@ function ChangeSetCard({
     if (open) card.current?.scrollIntoView({ block: 'nearest' });
   }, [open]);
 
-  const when = new Date(set.updatedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const when = new Date(set.updatedAt).toLocaleString(locale(), { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
   return (
     <section className={`cs cs-${set.status}`} ref={card}>
       <button className="cs-head" onClick={onToggle} aria-expanded={open}>
         <span className="chevron">{open ? '▾' : '▸'}</span>
         <span className="cs-title">
-          <span className={`cs-status cs-status-${set.status}`}>{STATUS_LABEL[set.status]}</span>
+          <span className={`cs-status cs-status-${set.status}`}>{t(STATUS_LABEL[set.status])}</span>
           <span className="muted small">
-            {set.agentName ? `@${set.agentName}` : 'agent'}
-            {conversationTitle ? ` in #${conversationTitle}` : ''} · {when}
+            {set.agentName ? `@${set.agentName}` : t('agent')}
+            {conversationTitle ? ` ${t('in #{department}', { department: conversationTitle })}` : ''} · {when}
           </span>
           <span className="small">
-            {set.files.length} file{set.files.length === 1 ? '' : 's'}: {set.files.slice(0, 3).map((f) => f.path.split('/').pop()).join(', ')}
+            {t(set.files.length === 1 ? '{n} file' : '{n} files', { n: set.files.length })}: {set.files.slice(0, 3).map((f) => f.path.split('/').pop()).join(', ')}
             {set.files.length > 3 ? ', …' : ''}
           </span>
         </span>
@@ -122,12 +124,15 @@ function ChangeSetBody({ id }: { id: string }) {
   };
 
   const forceIt = (action: 'apply' | 'revert') => {
-    const what = action === 'apply' ? 'apply these changes' : 'put the files back as they were';
-    if (window.confirm(`Overwrite the files listed and ${what}? Edits made to them since will be lost.`)) void act(action, true);
+    const question =
+      action === 'apply'
+        ? t('Overwrite the files listed and apply these changes? Edits made to them since will be lost.')
+        : t('Overwrite the files listed and put the files back as they were? Edits made to them since will be lost.');
+    if (window.confirm(question)) void act(action, true);
   };
 
   if (detail.isError) return <p className="error small">{errorText(detail.error)}</p>;
-  if (!detail.data) return <p className="muted small">Loading…</p>;
+  if (!detail.data) return <p className="muted small">{t('Loading…')}</p>;
   const set = detail.data;
 
   return (
@@ -136,17 +141,17 @@ function ChangeSetBody({ id }: { id: string }) {
         {set.status === 'pending' && (
           <>
             <button className="small-btn" disabled={busy} onClick={() => void act('apply')}>
-              Apply
+              {t('Apply')}
             </button>
             <button className="secondary small-btn" disabled={busy} onClick={() => void act('reject')}>
-              Reject
+              {t('Reject')}
             </button>
           </>
         )}
         {set.status === 'applied' && (
           <>
             <button className="secondary small-btn" disabled={busy} onClick={() => void act('revert')}>
-              Revert
+              {t('Revert')}
             </button>
             <CommitChangeSet workspaceId={set.workspaceId} changeSetId={set.id} paths={set.files.map((f) => f.path)} agentName={set.agentName} />
           </>
@@ -157,18 +162,18 @@ function ChangeSetBody({ id }: { id: string }) {
         <div className="cs-conflicts" role="alert">
           <p className="small">
             {conflicts.action === 'apply'
-              ? 'Nothing was written: these files changed on disk after the agent read them.'
-              : 'Nothing was changed: these files were edited after the changes were applied.'}
+              ? t('Nothing was written: these files changed on disk after the agent read them.')
+              : t('Nothing was changed: these files were edited after the changes were applied.')}
           </p>
           <ul className="small">
             {conflicts.list.map((c) => (
               <li key={c.path}>
-                <span className="mono">{c.path}</span> — {c.reason}
+                <span className="mono">{c.path}</span> — {known(c.reason)}
               </li>
             ))}
           </ul>
           <button className="danger small-btn" disabled={busy} onClick={() => forceIt(conflicts.action)}>
-            {conflicts.action === 'apply' ? 'Apply anyway' : 'Revert anyway'}
+            {conflicts.action === 'apply' ? t('Apply anyway') : t('Revert anyway')}
           </button>
         </div>
       )}
@@ -194,13 +199,13 @@ function FileDiff({ file }: { file: ChangeSetDetail['files'][number] }) {
       <button className="file-head" onClick={() => setOpen(!open)} aria-expanded={open}>
         <span className="chevron">{open ? '▾' : '▸'}</span>
         <span className="mono file-path">{file.path}</span>
-        <span className={`file-kind file-kind-${file.kind}`}>{KIND_LABEL[file.kind]}</span>
+        <span className={`file-kind file-kind-${file.kind}`}>{t(KIND_LABEL[file.kind])}</span>
         <span className="small diff-add">+{added}</span>
         <span className="small diff-del">−{removed}</span>
       </button>
       {open && (
-        <div className="diff" role="table" aria-label={`Changes to ${file.path}`}>
-          {hunks.length === 0 && <p className="muted small diff-empty">{file.kind === 'create' ? 'Empty file.' : 'No visible changes.'}</p>}
+        <div className="diff" role="table" aria-label={t('Changes to {file}', { file: file.path })}>
+          {hunks.length === 0 && <p className="muted small diff-empty">{file.kind === 'create' ? t('Empty file.') : t('No visible changes.')}</p>}
           {hunks.map((hunk, i) => {
             if (budget <= 0) return null;
             const shown = hunk.lines.slice(0, budget);
@@ -216,7 +221,7 @@ function FileDiff({ file }: { file: ChangeSetDetail['files'][number] }) {
           })}
           {budget <= 0 && !showAll && (
             <button className="secondary small-btn diff-more" onClick={() => setShowAll(true)}>
-              Show the whole diff ({lines.filter((l) => l.kind !== ' ').length} changed lines)
+              {t('Show the whole diff ({n} changed lines)', { n: lines.filter((l) => l.kind !== ' ').length })}
             </button>
           )}
         </div>
@@ -236,7 +241,7 @@ function DiffRow({ line }: { line: DiffLine }) {
         {line.newLine ?? ''}
       </span>
       <span className="code" role="cell">
-        <span className="sign" aria-label={cls === 'add' ? 'added' : cls === 'del' ? 'removed' : undefined}>
+        <span className="sign" aria-label={cls === 'add' ? t('added') : cls === 'del' ? t('removed') : undefined}>
           {line.kind === ' ' ? ' ' : line.kind === '-' ? '−' : '+'}
         </span>
         {line.text}

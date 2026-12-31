@@ -1,8 +1,9 @@
 import { useState, type FormEvent } from 'react';
 import type { LocalServerState, Provider, ProviderKind, Workspace } from '../../shared/domain';
 import { errorText, useLocalServers, useProviders } from './data';
+import { t, type Label } from './i18n';
 
-const START_COMMAND_HINT = 'e.g. ollama serve · vllm serve Qwen/Qwen2.5-7B-Instruct --port 8000';
+const START_COMMANDS = 'ollama serve · vllm serve Qwen/Qwen2.5-7B-Instruct --port 8000';
 
 interface Preset {
   id: string;
@@ -21,7 +22,9 @@ const PRESETS: Preset[] = [
   { id: 'local', label: 'Local or other (OpenAI-compatible)', kind: 'openai-compatible', baseUrl: '', editableUrl: true, keyRequired: false }
 ];
 
-export const KIND_LABEL: Record<ProviderKind, string> = {
+const presetLabel = (preset: Preset) => (preset.id === 'local' ? t('Local or other (OpenAI-compatible)') : preset.label);
+
+const KIND_LABEL: Record<ProviderKind, string> = {
   anthropic: 'Anthropic',
   openai: 'OpenAI',
   'openai-compatible': 'OpenAI-compatible'
@@ -35,14 +38,12 @@ export function ProvidersSettings() {
 
   return (
     <div className="card">
-      <h2>General providers</h2>
+      <h2>{t('General providers')}</h2>
       <p className="muted">
-        Where agents get their models. These can be used in every workspace; to give a workspace its own API key, add a provider in its
-        Workspace tab instead. API keys are encrypted by your operating system and stored only on this
-        computer; they can be replaced or removed, but never shown again.
+        {t('Where agents get their models. These can be used in every workspace; to give a workspace its own API key, add a provider in its Workspace tab instead. API keys are encrypted by your operating system and stored only on this computer; they can be replaced or removed, but never shown again.')}
       </p>
       {providers.isError && <p className="error">{errorText(providers.error)}</p>}
-      {general?.length === 0 && !adding && <p className="muted">No general providers.</p>}
+      {general?.length === 0 && !adding && <p className="muted">{t('No general providers.')}</p>}
       <div className="item-list">
         {general?.map((provider) => (
           <ProviderRow key={provider.id} provider={provider} />
@@ -51,7 +52,7 @@ export function ProvidersSettings() {
       {adding ? (
         <NewProviderForm workspaceId={null} onDone={() => setAdding(false)} />
       ) : (
-        <button onClick={() => setAdding(true)}>Add provider…</button>
+        <button onClick={() => setAdding(true)}>{t('Add provider…')}</button>
       )}
     </div>
   );
@@ -67,23 +68,23 @@ export function WorkspaceProviders({ workspace }: { workspace: Workspace }) {
   return (
     <section aria-labelledby="workspace-providers">
       <h3 className="field-label" id="workspace-providers">
-        Providers (API keys)
+        {t('Providers (API keys)')}
       </h3>
       {providers.isError && <p className="error small">{errorText(providers.error)}</p>}
       {providers.isSuccess && own.length === 0 && !adding && (
-        <p className="muted small">None of its own. Add one, such as OpenRouter, and its models can be used by agents in this workspace only.</p>
+        <p className="muted small">{t('None of its own. Add one, such as OpenRouter, and its models can be used by agents in this workspace only.')}</p>
       )}
       <div className="item-list">
         {own.map((provider) => (
           <ProviderRow key={provider.id} provider={provider} />
         ))}
       </div>
-      {general.length > 0 && <p className="muted small">Also usable here, from Settings: {general.map((p) => p.name).join(', ')}.</p>}
+      {general.length > 0 && <p className="muted small">{t('Also usable here, from Settings: {names}.', { names: general.map((p) => p.name).join(', ') })}</p>}
       {adding ? (
         <NewProviderForm workspaceId={workspace.id} onDone={() => setAdding(false)} />
       ) : (
         <button className="secondary small-btn" onClick={() => setAdding(true)}>
-          Add provider…
+          {t('Add provider…')}
         </button>
       )}
     </section>
@@ -104,7 +105,7 @@ export function NewProviderForm({ workspaceId, onDone, cancel = true }: { worksp
   const choose = (id: string) => {
     const next = PRESETS.find((p) => p.id === id)!;
     // Keep a name the user typed; otherwise follow the preset.
-    if (PRESETS.some((p) => p.label === name) || !name.trim()) setName(next.id === 'local' ? 'Local models' : next.label);
+    if (PRESETS.some((p) => p.label === name) || !name.trim()) setName(next.id === 'local' ? t('Local models') : next.label);
     setPresetId(id);
   };
 
@@ -131,22 +132,22 @@ export function NewProviderForm({ workspaceId, onDone, cancel = true }: { worksp
   return (
     <form className="sub-form" onSubmit={submit}>
       <label>
-        Type
+        {t('Type')}
         <select value={presetId} onChange={(e) => choose(e.target.value)}>
           {PRESETS.map((p) => (
             <option key={p.id} value={p.id}>
-              {p.label}
+              {presetLabel(p)}
             </option>
           ))}
         </select>
       </label>
       <label>
-        Name
+        {t('Name')}
         <input value={name} onChange={(e) => setName(e.target.value)} />
       </label>
       {preset.editableUrl && (
         <label>
-          Base URL
+          {t('Base URL')}
           <input
             value={baseUrl}
             onChange={(e) => setBaseUrl(e.target.value)}
@@ -157,32 +158,32 @@ export function NewProviderForm({ workspaceId, onDone, cancel = true }: { worksp
       )}
       {preset.editableUrl && (
         <label>
-          Start command (optional)
-          <input value={startCommand} onChange={(e) => setStartCommand(e.target.value)} placeholder={START_COMMAND_HINT} spellCheck={false} />
+          {t('Start command (optional)')}
+          <input value={startCommand} onChange={(e) => setStartCommand(e.target.value)} placeholder={t('e.g. {commands}', { commands: START_COMMANDS })} spellCheck={false} />
           <span className="muted small">
-            Run when an agent needs this provider and the server isn't answering. AgentDesk stops servers it started when it quits.
+            {t("Run when an agent needs this provider and the server isn't answering. AgentDesk stops servers it started when it quits.")}
           </span>
         </label>
       )}
       <label>
-        API key{preset.keyRequired ? '' : ' (if the server needs one)'}
+        {preset.keyRequired ? t('API key') : t('API key (if the server needs one)')}
         <input
           type="password"
           autoComplete="off"
           spellCheck={false}
           value={apiKey}
           onChange={(e) => setApiKey(e.target.value)}
-          placeholder="Paste API key"
+          placeholder={t('Paste API key')}
         />
       </label>
       {error && <p className="error">{error}</p>}
       <div className="form-actions">
         <button type="submit" disabled={busy || !name.trim() || (preset.keyRequired && !apiKey.trim())}>
-          Add provider
+          {t('Add provider')}
         </button>
         {cancel && (
           <button type="button" className="secondary" onClick={() => onDone(null)}>
-            Cancel
+            {t('Cancel')}
           </button>
         )}
       </div>
@@ -210,7 +211,7 @@ function ProviderRow({ provider }: { provider: Provider }) {
   const test = () =>
     run(async () => {
       const models = await window.agentDesk.providers.listModels(provider.id);
-      setStatus({ ok: true, text: `Connected: ${models.length} model${models.length === 1 ? '' : 's'} available.` });
+      setStatus({ ok: true, text: t(models.length === 1 ? 'Connected: {n} model available.' : 'Connected: {n} models available.', { n: models.length }) });
     });
 
   const saveKey = (event: FormEvent) => {
@@ -223,7 +224,8 @@ function ProviderRow({ provider }: { provider: Provider }) {
   };
 
   const remove = () => {
-    if (!window.confirm(`Remove the provider "${provider.name}" and its API key? Agents using it will stop answering until you pick another provider.`)) return;
+    const question = t('Remove the provider "{name}" and its API key? Agents using it will stop answering until you pick another provider.', { name: provider.name });
+    if (!window.confirm(question)) return;
     void run(() => window.agentDesk.providers.remove(provider.id));
   };
 
@@ -232,24 +234,24 @@ function ProviderRow({ provider }: { provider: Provider }) {
       <div className="item-head">
         <strong>{provider.name}</strong>
         <span className="muted small">
-          {KIND_LABEL[provider.kind]}
+          {provider.kind === 'openai-compatible' ? t('OpenAI-compatible') : KIND_LABEL[provider.kind]}
           {provider.baseUrl && ` · ${provider.baseUrl}`}
         </span>
-        <span className={provider.hasApiKey ? 'badge ok' : 'badge'}>{provider.hasApiKey ? 'Key saved' : 'No key'}</span>
+        <span className={provider.hasApiKey ? 'badge ok' : 'badge'}>{provider.hasApiKey ? t('Key saved') : t('No key')}</span>
       </div>
       <form className="key-row" onSubmit={saveKey}>
         <input
           type="password"
           autoComplete="off"
           spellCheck={false}
-          placeholder={provider.hasApiKey ? 'Enter a new key to replace' : 'Paste API key'}
+          placeholder={provider.hasApiKey ? t('Enter a new key to replace') : t('Paste API key')}
           value={key}
           onChange={(e) => setKey(e.target.value)}
           disabled={busy}
-          aria-label={`${provider.name} API key`}
+          aria-label={t('{provider} API key', { provider: provider.name })}
         />
         <button type="submit" disabled={busy || !key.trim()}>
-          Save key
+          {t('Save key')}
         </button>
         <button
           type="button"
@@ -257,13 +259,13 @@ function ProviderRow({ provider }: { provider: Provider }) {
           disabled={busy || !provider.hasApiKey}
           onClick={() => void run(() => window.agentDesk.providers.setApiKey(provider.id, null))}
         >
-          Remove key
+          {t('Remove key')}
         </button>
         <button type="button" className="secondary" disabled={busy} onClick={() => void test()}>
-          Test
+          {t('Test')}
         </button>
         <button type="button" className="secondary danger" disabled={busy} onClick={remove}>
-          Remove
+          {t('Remove')}
         </button>
       </form>
       {status && <p className={status.ok ? 'ok-text small' : 'error small'}>{status.text}</p>}
@@ -272,7 +274,7 @@ function ProviderRow({ provider }: { provider: Provider }) {
   );
 }
 
-const STATE_LABEL: Record<LocalServerState, string> = {
+const STATE_LABEL: Record<LocalServerState, Label> = {
   stopped: 'Not running',
   starting: 'Starting…',
   running: 'Running',
@@ -314,39 +316,39 @@ function LocalServer({ provider }: { provider: Provider }) {
         <input
           value={command}
           onChange={(e) => setCommand(e.target.value)}
-          placeholder={`Start command (optional), ${START_COMMAND_HINT}`}
+          placeholder={t('Start command (optional), e.g. {commands}', { commands: START_COMMANDS })}
           spellCheck={false}
-          aria-label={`${provider.name} start command`}
+          aria-label={t('{provider} start command', { provider: provider.name })}
           disabled={busy}
         />
         <button type="submit" className="secondary" disabled={busy || !changed}>
-          Save command
+          {t('Save command')}
         </button>
       </form>
       {provider.startCommand && (
         <div className="server-row">
           <span className={`badge server-${server?.state ?? 'stopped'}`} aria-live="polite">
-            {STATE_LABEL[server?.state ?? 'stopped']}
-            {server?.state === 'running' && !server.ownedByApp && ' (started outside AgentDesk)'}
+            {t(STATE_LABEL[server?.state ?? 'stopped'])}
+            {server?.state === 'running' && !server.ownedByApp && ` ${t('(started outside AgentDesk)')}`}
           </span>
           {server?.state !== 'running' && server?.state !== 'starting' && (
             <button type="button" className="secondary small-btn" disabled={busy} onClick={() => void run(() => window.agentDesk.providers.startServer(provider.id))}>
-              Start
+              {t('Start')}
             </button>
           )}
           {server?.ownedByApp && (
             <button type="button" className="secondary small-btn" disabled={busy && server.state !== 'starting'} onClick={() => void run(() => window.agentDesk.providers.stopServer(provider.id))}>
-              Stop
+              {t('Stop')}
             </button>
           )}
           <button type="button" className="link-btn small" onClick={log === null ? showLog : () => setLog(null)}>
-            {log === null ? 'Show output' : 'Hide output'}
+            {log === null ? t('Show output') : t('Hide output')}
           </button>
         </div>
       )}
       {server?.state === 'failed' && server.error && <p className="error small">{server.error}</p>}
       {error && server?.state !== 'failed' && <p className="error small">{error}</p>}
-      {log !== null && <pre className="server-log small">{log || 'No output yet. Output appears here once AgentDesk has started the server.'}</pre>}
+      {log !== null && <pre className="server-log small">{log || t('No output yet. Output appears here once AgentDesk has started the server.')}</pre>}
     </div>
   );
 }

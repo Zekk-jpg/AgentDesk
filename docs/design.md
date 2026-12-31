@@ -86,6 +86,14 @@ change sets (diff view + approve/reject), tasks and agent details.
 Libraries: `react-markdown` + `shiki`, TanStack Query. Diffs use a small built-in line diff
 (`src/shared/diff.ts`) rather than Monaco, which is heavy and needs CSP exceptions.
 
+The interface is in English and Turkish, chosen in Settings and kept in the renderer's
+`localStorage`; until then it is Turkish on a Turkish computer and English elsewhere. Texts are
+written in English where they are used (`t`, or `rich` with elements inside) and looked up in
+`tr.ts`; the types refuse a text without a translation. Dates and numbers follow the language.
+Only the interface is translated: errors, the activity log, notes in the chats, Git's messages
+and what agents are told come from the main process in English. A few of its fixed texts (update
+state, conflict reasons, what the consultant is doing) are translated where they are shown.
+
 ## Phases
 
 Each phase ends with something that runs, with tests. Done: phases 1 to 6.

@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import type { GitChange, GitCommitResult, GitFile, GitStatus, GitSyncResult } from '../../shared/domain';
 import { errorText, useGitStatus } from './data';
+import { known, rich, t, type Label } from './i18n';
 
-const CHANGE_LABEL: Record<GitChange, string> = {
+const CHANGE_LABEL: Record<GitChange, Label> = {
   added: 'added',
   modified: 'changed',
   deleted: 'deleted',
@@ -11,11 +12,11 @@ const CHANGE_LABEL: Record<GitChange, string> = {
   conflicted: 'conflict'
 };
 
-const files = (n: number) => `${n} file${n === 1 ? '' : 's'}`;
+const files = (n: number) => t(n === 1 ? '{n} file' : '{n} files', { n });
 
 function branchLabel(status: Extract<GitStatus, { state: 'repo' }>): string {
-  if (!status.branch) return status.head ? `detached at ${status.head}` : 'no branch';
-  return status.head ? status.branch : `${status.branch} (no commits yet)`;
+  if (!status.branch) return status.head ? t('detached at {commit}', { commit: status.head }) : t('no branch');
+  return status.head ? status.branch : t('{branch} (no commits yet)', { branch: status.branch });
 }
 
 /** The workspace's branch and uncommitted files, with a form to commit them. */
@@ -27,23 +28,23 @@ export function GitBar({ workspaceId }: { workspaceId: string }) {
   if (status.isError) return <p className="error small">{errorText(status.error)}</p>;
   const data = status.data;
   if (!data) return null;
-  if (data.state === 'unavailable') return <p className="git-bar muted small">Git: {data.reason}</p>;
-  if (data.state === 'not-repo') return <p className="git-bar muted small">This folder is not in a Git repository.</p>;
+  if (data.state === 'unavailable') return <p className="git-bar muted small">Git: {known(data.reason)}</p>;
+  if (data.state === 'not-repo') return <p className="git-bar muted small">{t('This folder is not in a Git repository.')}</p>;
 
   const count = data.files.length;
   return (
     <section className="git-bar" aria-label="Git">
       <div className="git-head">
-        <span className="git-branch mono" title="Current branch">
+        <span className="git-branch mono" title={t('Current branch')}>
           {branchLabel(data)}
         </span>
         {data.upstream && (data.ahead > 0 || data.behind > 0) && (
-          <span className="small muted" title={`Compared with ${data.upstream}`}>
+          <span className="small muted" title={t('Compared with {branch}', { branch: data.upstream })}>
             {data.ahead > 0 && `↑${data.ahead}`} {data.behind > 0 && `↓${data.behind}`}
           </span>
         )}
         <span className="small muted git-count">
-          {count === 0 ? 'Nothing to commit' : `${files(count)}${data.truncated ? '+' : ''} not committed`}
+          {count === 0 ? t('Nothing to commit') : t('{files} not committed', { files: `${files(count)}${data.truncated ? '+' : ''}` })}
         </span>
         {count > 0 && !open && (
           <button
@@ -53,13 +54,13 @@ export function GitBar({ workspaceId }: { workspaceId: string }) {
               setOpen(true);
             }}
           >
-            Commit…
+            {t('Commit…')}
           </button>
         )}
       </div>
       {done && !open && (
         <p className="small git-done">
-          Committed {files(done.files)} as <span className="mono">{done.hash}</span>.
+          {rich('Committed {files} as {commit}.', { files: files(done.files), commit: <span className="mono">{done.hash}</span> })}
         </p>
       )}
       <GitSync workspaceId={workspaceId} status={data} />
@@ -81,9 +82,9 @@ export function GitBar({ workspaceId }: { workspaceId: string }) {
 
 type SyncAction = 'fetch' | 'pull' | 'push';
 
-const SYNC_BUSY: Record<SyncAction, string> = { fetch: 'Fetching…', pull: 'Pulling…', push: 'Pushing…' };
+const SYNC_BUSY: Record<SyncAction, Label> = { fetch: 'Fetching…', pull: 'Pulling…', push: 'Pushing…' };
 
-const commits = (n: number) => `${n} commit${n === 1 ? '' : 's'}`;
+const commits = (n: number) => t(n === 1 ? '{n} commit' : '{n} commits', { n });
 
 /** Fetch, Pull and Push, with what the last one did. Credentials come from the user's git setup. */
 function GitSync({ workspaceId, status }: { workspaceId: string; status: Extract<GitStatus, { state: 'repo' }> }) {
@@ -111,17 +112,17 @@ function GitSync({ workspaceId, status }: { workspaceId: string; status: Extract
   return (
     <div className="git-sync">
       <div className="git-sync-actions">
-        <button className="secondary small-btn" disabled={busy !== null} onClick={() => void run('fetch')} title="Get new commits from the remote without changing any file">
-          {busy === 'fetch' ? SYNC_BUSY.fetch : 'Fetch'}
+        <button className="secondary small-btn" disabled={busy !== null} onClick={() => void run('fetch')} title={t('Get new commits from the remote without changing any file')}>
+          {t(busy === 'fetch' ? SYNC_BUSY.fetch : 'Fetch')}
         </button>
         {canPull && (
           <button className="secondary small-btn" disabled={busy !== null} onClick={() => void run('pull')}>
-            {busy === 'pull' ? SYNC_BUSY.pull : `Pull ${commits(status.behind)}`}
+            {busy === 'pull' ? t(SYNC_BUSY.pull) : t('Pull {commits}', { commits: commits(status.behind) })}
           </button>
         )}
         {canPush && (
           <button className="secondary small-btn" disabled={busy !== null} onClick={() => void run('push')}>
-            {busy === 'push' ? SYNC_BUSY.push : status.upstream ? `Push ${commits(status.ahead)}` : 'Publish branch'}
+            {busy === 'push' ? t(SYNC_BUSY.push) : status.upstream ? t('Push {commits}', { commits: commits(status.ahead) }) : t('Publish branch')}
           </button>
         )}
       </div>
@@ -143,7 +144,7 @@ export function CommitChangeSet({ workspaceId, changeSetId, paths, agentName }: 
   if (done && !open) {
     return (
       <p className="small git-done">
-        Committed {files(done.files)} as <span className="mono">{done.hash}</span>.
+        {rich('Committed {files} as {commit}.', { files: files(done.files), commit: <span className="mono">{done.hash}</span> })}
       </p>
     );
   }
@@ -151,7 +152,7 @@ export function CommitChangeSet({ workspaceId, changeSetId, paths, agentName }: 
   if (!open) {
     return (
       <button className="secondary small-btn" onClick={() => setOpen(true)}>
-        Commit…
+        {t('Commit…')}
       </button>
     );
   }
@@ -221,7 +222,7 @@ function CommitForm({
     >
       {committable.length > 1 && (
         <button type="button" className="link-btn small" onClick={() => setChosen(new Set(allChosen ? [] : committable.map((f) => f.path)))}>
-          {allChosen ? 'Select none' : 'Select all'}
+          {allChosen ? t('Select none') : t('Select all')}
         </button>
       )}
       <ul className="git-files">
@@ -234,7 +235,7 @@ function CommitForm({
                 disabled={busy || file.change === 'conflicted'}
                 onChange={() => toggle(file.path)}
               />
-              <span className={`git-change git-${file.change}`}>{CHANGE_LABEL[file.change]}</span>
+              <span className={`git-change git-${file.change}`}>{t(CHANGE_LABEL[file.change])}</span>
               <span className="mono git-path" title={file.from ? `${file.from} → ${file.path}` : file.path}>
                 {file.path}
               </span>
@@ -243,20 +244,20 @@ function CommitForm({
         ))}
       </ul>
       <textarea
-        aria-label="Commit message"
-        placeholder="Commit message"
+        aria-label={t('Commit message')}
+        placeholder={t('Commit message')}
         rows={3}
         value={message}
         disabled={busy}
         onChange={(e) => setMessage(e.target.value)}
       />
-      <p className="muted small">Only the files ticked are committed; anything else you staged stays staged. The repository's hooks run as usual.</p>
+      <p className="muted small">{t("Only the files ticked are committed; anything else you staged stays staged. The repository's hooks run as usual.")}</p>
       <div className="commit-actions">
         <button type="submit" className="small-btn" disabled={busy || chosen.size === 0 || !message.trim()}>
-          {busy ? 'Committing…' : `Commit ${files(chosen.size)}`}
+          {busy ? t('Committing…') : t('Commit {files}', { files: files(chosen.size) })}
         </button>
         <button type="button" className="secondary small-btn" disabled={busy} onClick={onCancel}>
-          Cancel
+          {t('Cancel')}
         </button>
       </div>
       {error && <p className="error small git-error">{error}</p>}

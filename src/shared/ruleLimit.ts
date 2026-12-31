@@ -1,7 +1,7 @@
 import type { RuleLimit } from './domain';
 
 /** Smallest limits that still leave room for an answer. */
-const MINIMUM: Record<RuleLimit['kind'], number> = { reply: 20, request: 1000, chat: 0 };
+export const MINIMUM: Record<RuleLimit['kind'], number> = { reply: 20, request: 1000, chat: 0 };
 
 const UNITS: Record<string, number> = { k: 1e3, bin: 1e3, thousand: 1e3, m: 1e6, milyon: 1e6, million: 1e6 };
 const AMOUNT = /(\d+(?:[.,]\d+)*)\s*(k(?!\p{L})|m(?!\p{L})|bin(?!\p{L})|thousand|milyon|million)?(\s*-?\s*token)?/giu;
@@ -46,12 +46,4 @@ export function limitProblem({ kind, tokens }: RuleLimit): string | null {
   return kind === 'reply'
     ? `A message needs at least ${least} tokens.`
     : `A request needs at least ${least.toLocaleString('en-US')} tokens: reading the chat already uses them.`;
-}
-
-/** What AgentDesk does to keep a limit. */
-export function describeLimit({ kind, tokens }: RuleLimit): string {
-  const n = tokens.toLocaleString('en-US');
-  if (kind === 'reply') return `Each message an agent writes is cut off at ${n} tokens.`;
-  if (kind === 'request') return `Agents stop once a message of yours has led to ${n} tokens.`;
-  return tokens === 0 ? 'Only the message goes to another department, not the chat.' : `At most ${n} tokens of a chat go along to another department.`;
 }

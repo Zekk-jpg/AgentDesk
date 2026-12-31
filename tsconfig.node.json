@@ -5,5 +5,5 @@
     "lib": ["ES2023"],
     "types": ["node"]
   },
-  "include": ["src/main", "src/preload", "src/shared", "tests", "electron.vite.config.mts", "vitest.config.mts"]
+  "include": ["src/main", "src/preload", "src/shared", "src/renderer/src/tr.ts", "tests", "electron.vite.config.mts", "vitest.config.mts"]
 }

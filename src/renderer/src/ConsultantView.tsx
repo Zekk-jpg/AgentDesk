@@ -1,11 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import type { CompanyPlan, ConsultantMessage, ConsultantSettings, PlanAgent, PlanDecision, PlanReview, Workspace } from '../../shared/domain';
 import { NO_REVIEW, decisions, partKey } from '../../shared/planParts';
-import { describeLimit, limitIn } from '../../shared/ruleLimit';
+import { limitIn } from '../../shared/ruleLimit';
+import { describeLimit } from './limitText';
 import { errorText, useConsultantMessages, useConsultantSettings, useProviders } from './data';
 import { ACCESS_LABEL } from './DepartmentAgents';
 import { ModelPicker } from './ModelPicker';
 import { NewProviderForm } from './ProvidersSettings';
+import { known, locale, number, t, type Label } from './i18n';
 
 /** Chats with the consultant, who proposes how to set up and change companies. */
 export function ConsultantView({
@@ -38,16 +40,16 @@ export function ConsultantView({
     }
   };
   const clear = () => {
-    if (!window.confirm('Clear this chat with the consultant?\n\nWhat was set up stays as it is.')) return;
+    if (!window.confirm(t('Clear this chat with the consultant?\n\nWhat was set up stays as it is.'))) return;
     void run(() => window.agentDesk.consultant.clear(company));
   };
 
   return (
     <div className="chat consultant">
       <div className="chat-header">
-        <h2>Consultant</h2>
-        <select value={company ?? ''} onChange={(e) => onCompany(e.target.value || null)} aria-label="Company to talk about">
-          <option value="">New company</option>
+        <h2>{t('Consultant')}</h2>
+        <select value={company ?? ''} onChange={(e) => onCompany(e.target.value || null)} aria-label={t('Company to talk about')}>
+          <option value="">{t('New company')}</option>
           {workspaces.map((w) => (
             <option key={w.id} value={w.id}>
               {w.name}
@@ -56,13 +58,13 @@ export function ConsultantView({
         </select>
         <div className="header-actions">
           {ready && (
-            <button className="secondary small-btn" onClick={() => setEditing(!editing)} title="Choose another model for the consultant">
+            <button className="secondary small-btn" onClick={() => setEditing(!editing)} title={t('Choose another model for the consultant')}>
               {settings.data!.model}
             </button>
           )}
           {list.length > 0 && (
             <button className="secondary small-btn" disabled={busy} onClick={clear}>
-              Clear chat
+              {t('Clear chat')}
             </button>
           )}
         </div>
@@ -90,11 +92,11 @@ function ConsultantSetup({ settings, onDone }: { settings: ConsultantSettings; o
   const chosen = providerId ?? general[0]?.id ?? null;
 
   if (!providers.data) return null;
-  const intro = 'The consultant helps you set up and run your companies: describe your project, and it proposes departments, agents and how they work together. You decide what is set up.';
+  const intro = t('The consultant helps you set up and run your companies: describe your project, and it proposes departments, agents and how they work together. You decide what is set up.');
   if (adding || general.length === 0) {
     return (
       <div className="consultant-setup">
-        <p className="muted">{intro} It works for all your companies, so it uses a general provider.</p>
+        <p className="muted">{intro} {t('It works for all your companies, so it uses a general provider.')}</p>
         <NewProviderForm
           workspaceId={null}
           cancel={general.length > 0}
@@ -125,7 +127,7 @@ function ConsultantSetup({ settings, onDone }: { settings: ConsultantSettings; o
       <form className="sub-form" onSubmit={save}>
         <div className="form-grid">
           <label>
-            Provider
+            {t('Provider')}
             <select
               value={chosen ?? ''}
               onChange={(e) => {
@@ -143,21 +145,20 @@ function ConsultantSetup({ settings, onDone }: { settings: ConsultantSettings; o
           <ModelPicker providerId={chosen} value={model} onChange={setModel} onPick={setModel} />
         </div>
         <span className="muted small">
-          A strong model gives better advice. It gets this chat and the setup of the company you talk about (agents, rules, open tasks, token use), but not
-          your files, the chats in the departments or your API keys.
+          {t('A strong model gives better advice. It gets this chat and the setup of the company you talk about (agents, rules, open tasks, token use), but not your files, the chats in the departments or your API keys.')}
         </span>
         {error && <p className="error">{error}</p>}
         <div className="form-actions">
           <button type="submit" disabled={!chosen || !model.trim()}>
-            {settings.providerId ? 'Save' : 'Start'}
+            {settings.providerId ? t('Save') : t('Start')}
           </button>
           {settings.providerId && (
             <button type="button" className="secondary" onClick={onDone}>
-              Cancel
+              {t('Cancel')}
             </button>
           )}
           <button type="button" className="link-btn small" onClick={() => setAdding(true)}>
-            Add another general provider…
+            {t('Add another general provider…')}
           </button>
         </div>
       </form>
@@ -200,8 +201,8 @@ function Messages({
       {loaded && messages.length === 0 && (
         <p className="muted empty-chat">
           {workspace
-            ? `Ask about ${workspace.name}: what to change, which agents it needs, or how the departments should work together.`
-            : 'Describe the project you want to build. The consultant asks what it needs to know and then proposes a company for it.'}
+            ? t('Ask about {workspace}: what to change, which agents it needs, or how the departments should work together.', { workspace: workspace.name })
+            : t('Describe the project you want to build. The consultant asks what it needs to know and then proposes a company for it.')}
         </p>
       )}
       {messages.map((m) =>
@@ -210,27 +211,27 @@ function Messages({
             {m.content}{' '}
             {workspace && (
               <button className="link-btn small" onClick={() => onOpenWorkspace(workspace.id)}>
-                Open {workspace.name}
+                {t('Open {workspace}', { workspace: workspace.name })}
               </button>
             )}
           </div>
         ) : (
           <div className={m.role === 'user' ? 'msg msg-user' : 'msg msg-agent'} key={m.id}>
             <div className="msg-meta">
-              <span className="msg-author">{m.role === 'user' ? 'You' : 'Consultant'}</span>
-              <span>{new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+              <span className="msg-author">{m.role === 'user' ? t('You') : t('Consultant')}</span>
+              <span>{new Date(m.createdAt).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' })}</span>
             </div>
             <div className="msg-body">
               {m.content}
-              {m.status === 'streaming' && !m.activity && <span className="cursor" aria-label="Writing" />}
+              {m.status === 'streaming' && !m.activity && <span className="cursor" aria-label={t('Writing')} />}
             </div>
-            {m.activity && <p className="muted small consultant-activity">{m.activity}</p>}
-            {m.status === 'cancelled' && <p className="muted small">Stopped.</p>}
+            {m.activity && <p className="muted small consultant-activity">{known(m.activity)}</p>}
+            {m.status === 'cancelled' && <p className="muted small">{t('Stopped.')}</p>}
             {m.error && <p className="error small">{m.error}</p>}
             {m.plan && <PlanCard message={m} plan={m.plan} answering={answering} workspace={workspace} onSetUp={onSetUp} />}
             {m.usage && (
-              <p className="muted small msg-usage" title="Tokens used for this answer">
-                {m.usage.inputTokens.toLocaleString()} in · {m.usage.outputTokens.toLocaleString()} out
+              <p className="muted small msg-usage" title={t('Tokens used for this answer')}>
+                {t('{input} in · {output} out', { input: number(m.usage.inputTokens), output: number(m.usage.outputTokens) })}
               </p>
             )}
           </div>
@@ -266,7 +267,7 @@ function PlanCard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const providers = useProviders().data?.filter((p) => p.workspaceId === null || p.workspaceId === message.workspaceId) ?? [];
-  const providerName = (id: string) => providers.find((p) => p.id === id)?.name ?? 'removed provider';
+  const providerName = (id: string) => providers.find((p) => p.id === id)?.name ?? t('removed provider');
   const pending = message.planStatus === 'pending';
   const open = pending && !answering;
 
@@ -304,7 +305,7 @@ function PlanCard({
         key={a.name}
         agent={chosen ? { ...a, providerId: chosen.providerId, model: chosen.model } : a}
         declined={pending && review.parts[key] === 'declined'}
-        decision={decision(key, `@${a.name} in #${department}`)}
+        decision={decision(key, t('@{agent} in #{department}', { agent: a.name, department }))}
         providers={providers}
         editable={open && !busy}
         onModel={(providerId, model) => save({ models: [...review.models.filter((m) => m !== chosen), { department, agent: a.name, providerId, model }] })}
@@ -313,21 +314,23 @@ function PlanCard({
   };
 
   return (
-    <section className={pending ? 'plan' : 'plan plan-done'} aria-label="Proposed plan">
+    <section className={pending ? 'plan' : 'plan plan-done'} aria-label={t('Proposed plan')}>
       <header className="plan-head">
-        <strong>{plan.companyName ? `Plan for ${plan.companyName}` : `Changes to ${workspace?.name ?? 'the company'}`}</strong>
-        <span className="badge">{{ pending: 'Not set up yet', applied: 'Set up', replaced: 'Replaced by a newer plan' }[message.planStatus ?? 'pending']}</span>
+        <strong>{plan.companyName
+          ? t('Plan for {company}', { company: plan.companyName })
+          : t('Changes to {company}', { company: workspace?.name ?? t('the company') })}</strong>
+        <span className="badge">{t(({ pending: 'Not set up yet', applied: 'Set up', replaced: 'Replaced by a newer plan' } as const)[message.planStatus ?? 'pending'])}</span>
       </header>
       <p>{plan.summary}</p>
 
       {plan.departments.map((d, i) => (
         <div className="plan-part" key={d.name}>
           <h3>
-            #{d.name} <span className="muted small">{plan.companyName ? '' : 'new department'}</span>
+            #{d.name} <span className="muted small">{plan.companyName ? '' : t('new department')}</span>
           </h3>
           <p className="muted small">
             {d.purpose}
-            {d.agents.length > 1 && ` @${d.contact ?? d.agents[0]!.name} answers other departments.`}
+            {d.agents.length > 1 && ` ${t('@{agent} answers other departments.', { agent: d.contact ?? d.agents[0]!.name })}`}
           </p>
           {d.agents.map((a, j) => agent(d.name, a, partKey.departmentAgent(i, j)))}
         </div>
@@ -335,42 +338,42 @@ function PlanCard({
       {plan.newAgents.map(({ department, agent: a }, i) => (
         <div className="plan-part" key={agentKey(department, a.name)}>
           <h3>
-            #{department} <span className="muted small">new agent</span>
+            #{department} <span className="muted small">{t('new agent')}</span>
           </h3>
           {agent(department, a, partKey.newAgent(i))}
         </div>
       ))}
       {(plan.changes.length > 0 || plan.removals.length > 0 || plan.renames.length > 0) && (
         <div className="plan-part">
-          <h3>Changes</h3>
+          <h3>{t('Changes')}</h3>
           <ul>
             {plan.renames.map((r, i) => (
               <li key={r.department}>
-                Rename #{r.department} to #{r.name} (also in the agents' instructions)
-                {decision(partKey.rename(i), `renaming #${r.department}`)}
+                {t("Rename #{department} to #{name} (also in the agents' instructions)", { department: r.department, name: r.name })}
+                {decision(partKey.rename(i), t('renaming #{department}', { department: r.department }))}
               </li>
             ))}
             {plan.changes.map(({ department, agent: name, set }, i) => (
               <li key={agentKey(department, name)}>
-                Change @{name} in #{department}:{' '}
+                {t('Change @{agent} in #{department}:', { agent: name, department })}{' '}
                 {[
-                  set.name && `name @${set.name}`,
-                  set.description !== undefined && `role "${set.description}"`,
-                  set.providerId && `provider ${providerName(set.providerId)}`,
-                  set.model && `model ${set.model}`,
-                  set.toolAccess && `tools: ${ACCESS_LABEL[set.toolAccess]}`,
-                  set.canRunCommands !== undefined && (set.canRunCommands ? 'can ask to run commands' : 'can no longer ask to run commands')
+                  set.name && t('name @{name}', { name: set.name }),
+                  set.description !== undefined && t('role "{role}"', { role: set.description }),
+                  set.providerId && t('provider {provider}', { provider: providerName(set.providerId) }),
+                  set.model && t('model {model}', { model: set.model }),
+                  set.toolAccess && t('tools: {tools}', { tools: t(ACCESS_LABEL[set.toolAccess]) }),
+                  set.canRunCommands !== undefined && t(set.canRunCommands ? 'can ask to run commands' : 'can no longer ask to run commands')
                 ]
                   .filter(Boolean)
                   .join(', ')}
-                {set.instructions !== undefined && <Instructions text={set.instructions} label="New instructions" />}
-                {decision(partKey.change(i), `the change to @${name} in #${department}`)}
+                {set.instructions !== undefined && <Instructions text={set.instructions} label={t('New instructions')} />}
+                {decision(partKey.change(i), t('the change to @{agent} in #{department}', { agent: name, department }))}
               </li>
             ))}
             {plan.removals.map((r, i) => (
               <li key={agentKey(r.department, r.agent)}>
-                Remove @{r.agent} from #{r.department} (its settings are deleted; its messages stay)
-                {decision(partKey.removal(i), `removing @${r.agent} from #${r.department}`)}
+                {t('Remove @{agent} from #{department} (its settings are deleted; its messages stay)', { agent: r.agent, department: r.department })}
+                {decision(partKey.removal(i), t('removing @{agent} from #{department}', { agent: r.agent, department: r.department }))}
               </li>
             ))}
           </ul>
@@ -378,7 +381,7 @@ function PlanCard({
       )}
       {plan.communication.length > 0 && (
         <div className="plan-part">
-          <h3>Working together</h3>
+          <h3>{t('Working together')}</h3>
           <ul>
             {plan.communication.map((c, i) => (
               <li key={i}>
@@ -390,7 +393,7 @@ function PlanCard({
       )}
       {plan.rules.length > 0 && (
         <div className="plan-part">
-          <h3>{message.planStatus === 'applied' ? 'Your rules' : 'Suggested rules'}</h3>
+          <h3>{message.planStatus === 'applied' ? t('Your rules') : t('Suggested rules')}</h3>
           {plan.rules.map((r, i) => {
             const limit = limitIn(r.text);
             return (
@@ -404,13 +407,13 @@ function PlanCard({
                   />
                 )}
                 <span>
-                  {r.text} <span className="muted small">{r.department ? `Only #${r.department}.` : 'All departments.'}</span>
+                  {r.text} <span className="muted small">{r.department ? t('Only #{department}', { department: r.department }) : t('All departments')}.</span>
                   {limit && <span className="muted small"> {describeLimit(limit)}</span>}
                 </span>
               </label>
             );
           })}
-          {pending && <p className="muted small">Tick the ones you want. Only those become rules.</p>}
+          {pending && <p className="muted small">{t('Tick the ones you want. Only those become rules.')}</p>}
         </div>
       )}
       {error && <p className="error">{error}</p>}
@@ -418,11 +421,11 @@ function PlanCard({
         <div className="form-actions">
           {declined.length > 0 ? (
             <button disabled={!open || busy || undecided.length > 0} onClick={() => void run(() => window.agentDesk.consultant.revise(message.id))}>
-              Ask for a new plan
+              {t('Ask for a new plan')}
             </button>
           ) : (
             <button disabled={!open || busy || undecided.length > 0} onClick={() => void setUp()}>
-              {message.workspaceId === null ? 'Choose folder and set up…' : 'Set up'}
+              {message.workspaceId === null ? t('Choose folder and set up…') : t('Set up this plan')}
             </button>
           )}
           {undecided.length > 0 && (
@@ -431,15 +434,15 @@ function PlanCard({
               disabled={!open || busy}
               onClick={() => save({ parts: { ...review.parts, ...Object.fromEntries(undecided.map((p) => [p.key, 'accepted' as const])) } })}
             >
-              {undecided.length === 1 ? 'Accept the last one' : `Accept the other ${undecided.length}`}
+              {undecided.length === 1 ? t('Accept the last one') : t('Accept the other {n}', { n: undecided.length })}
             </button>
           )}
           <span className="muted small">
             {undecided.length > 0
-              ? `${undecided.length} still to decide.`
+              ? t('{n} still to decide.', { n: undecided.length })
               : declined.length > 0
-                ? 'The consultant keeps what you accepted and shares out the work of the rest, or offers another way.'
-                : 'Want something different? Tell the consultant.'}
+                ? t('The consultant keeps what you accepted and shares out the work of the rest, or offers another way.')
+                : t('Want something different? Tell the consultant.')}
           </span>
         </div>
       )}
@@ -467,7 +470,7 @@ function Decision({
       type="button"
       className={`secondary small-btn decision-${choice}`}
       aria-pressed={value === choice}
-      aria-label={`${label} ${what}`}
+      aria-label={`${label}: ${what}`}
       disabled={!editable}
       onClick={() => onChange(choice)}
     >
@@ -476,18 +479,18 @@ function Decision({
   );
   return (
     <div className="plan-decision">
-      {button('accepted', 'Accept')}
-      {button('declined', 'Decline')}
-      {adjusted && !value && <span className="muted small">You accepted this before; the consultant changed it.</span>}
+      {button('accepted', t('Accept'))}
+      {button('declined', t('Decline'))}
+      {adjusted && !value && <span className="muted small">{t('You accepted this before; the consultant changed it.')}</span>}
     </div>
   );
 }
 
-function Instructions({ text, label = 'Instructions' }: { text: string; label?: string }) {
+function Instructions({ text, label = t('Instructions') }: { text: string; label?: string }) {
   return (
     <details>
       <summary className="small muted">{label}</summary>
-      <div className="plan-instructions small">{text || 'None.'}</div>
+      <div className="plan-instructions small">{text || t('None.')}</div>
     </details>
   );
 }
@@ -515,13 +518,13 @@ function PlanAgentRow({
       </div>
       {agent.reason && <div className="small">{agent.reason}</div>}
       <div className="muted small">
-        {agent.model} ({providers.find((p) => p.id === agent.providerId)?.name ?? 'removed provider'}) · {ACCESS_LABEL[agent.toolAccess]}
-        {agent.canRunCommands && ' · can ask to run commands'}
+        {agent.model} ({providers.find((p) => p.id === agent.providerId)?.name ?? t('removed provider')}) · {t(ACCESS_LABEL[agent.toolAccess])}
+        {agent.canRunCommands && ` · ${t('can ask to run commands')}`}
         {editable && !draft && (
           <>
             {' '}
             <button className="link-btn small" onClick={() => setDraft({ providerId: agent.providerId, model: agent.model })}>
-              Change model
+              {t('Change model')}
             </button>
           </>
         )}
@@ -537,7 +540,7 @@ function PlanAgentRow({
         >
           <div className="form-grid">
             <label>
-              Provider
+              {t('Provider')}
               <select value={draft.providerId} onChange={(e) => setDraft({ providerId: e.target.value, model: '' })}>
                 {providers.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -555,10 +558,10 @@ function PlanAgentRow({
           </div>
           <div className="form-actions">
             <button type="submit" disabled={!draft.model.trim()}>
-              Use this model
+              {t('Use this model')}
             </button>
             <button type="button" className="secondary" onClick={() => setDraft(null)}>
-              Cancel
+              {t('Cancel')}
             </button>
           </div>
         </form>
@@ -602,16 +605,16 @@ function Composer({ company, busy }: { company: string | null; busy: boolean }) 
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={onKeyDown}
-          placeholder="Write to the consultant (Enter to send, Shift+Enter for a new line)"
-          aria-label="Message to the consultant"
+          placeholder={t('Write to the consultant (Enter to send, Shift+Enter for a new line)')}
+          aria-label={t('Message to the consultant')}
         />
         {busy ? (
           <button className="secondary" onClick={() => window.agentDesk.consultant.stop(company).catch((err: unknown) => setError(errorText(err)))}>
-            Stop
+            {t('Stop')}
           </button>
         ) : (
           <button disabled={!text.trim()} onClick={() => void send()}>
-            Send
+            {t('Send')}
           </button>
         )}
       </div>

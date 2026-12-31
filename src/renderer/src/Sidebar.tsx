@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import type { Workspace } from '../../shared/domain';
 import type { Selection } from './App';
 import { cacheConversation, errorText, useActiveReplies, useConversations, useUpdates } from './data';
+import { t } from './i18n';
 
 interface SidebarProps {
   workspaces: Workspace[];
@@ -20,17 +21,17 @@ export function Sidebar(props: SidebarProps) {
   const addWorkspace = onAddWorkspace;
 
   return (
-    <nav className="sidebar" aria-label="Workspaces">
+    <nav className="sidebar" aria-label={t('Workspaces')}>
       <div className="brand">AgentDesk</div>
       <div className="sidebar-scroll">
         <div className="section-head">
-          <span>Workspaces</span>
-          <button className="icon-btn" title="Add workspace" aria-label="Add workspace" onClick={addWorkspace}>
+          <span>{t('Workspaces')}</span>
+          <button className="icon-btn" title={t('Add workspace')} aria-label={t('Add workspace')} onClick={addWorkspace}>
             +
           </button>
         </div>
         {error && <p className="error small">{error}</p>}
-        {workspaces.length === 0 && <p className="muted small pad">No workspaces yet.</p>}
+        {workspaces.length === 0 && <p className="muted small pad">{t('No workspaces yet.')}</p>}
         {workspaces.map((ws) => (
           <WorkspaceItem
             key={ws.id}
@@ -43,10 +44,10 @@ export function Sidebar(props: SidebarProps) {
       </div>
       <UpdateReady />
       <button className={page === 'consultant' ? 'nav-item active' : 'nav-item'} onClick={onOpenConsultant}>
-        Consultant
+        {t('Consultant')}
       </button>
       <button className={page === 'settings' ? 'nav-item active' : 'nav-item'} onClick={onOpenSettings}>
-        Settings
+        {t('Settings')}
       </button>
     </nav>
   );
@@ -94,7 +95,7 @@ function WorkspaceItem(props: {
             />
           ) : (
             <button className="conv add" onClick={() => setAdding(true)}>
-              + New department
+              {t('+ New department')}
             </button>
           )}
         </div>
@@ -109,7 +110,7 @@ function Working({ workspaceId, conversationId }: { workspaceId: string; convers
   if (here.length === 0) return null;
   const waiting = here.some((r) => r.needsApproval);
   const names = here.map((r) => `@${r.agentName}`).join(', ');
-  const label = waiting ? 'Waiting for your approval to run a command' : `Working: ${names}`;
+  const label = waiting ? t('Waiting for your approval to run a command') : t('Working: {names}', { names });
   return <span className={waiting ? 'working needs-you' : 'working'} role="img" aria-label={label} title={label} />;
 }
 
@@ -133,12 +134,12 @@ function NewConversationForm({ workspaceId, onDone }: { workspaceId: string; onD
     <form className="inline-form" onSubmit={submit}>
       <input
         autoFocus
-        placeholder="Department name"
+        placeholder={t('Department name')}
         value={title}
         onChange={(e) => setTitle(e.target.value)}
         onKeyDown={(e) => e.key === 'Escape' && onDone(null)}
         onBlur={() => !title.trim() && onDone(null)}
-        aria-label="New department name"
+        aria-label={t('New department name')}
       />
       {error && <p className="error small">{error}</p>}
     </form>
@@ -152,13 +153,13 @@ function UpdateReady() {
   if (state?.kind !== 'ready') return null;
   return (
     <div className="update-ready" role="status">
-      <span className="small">AgentDesk {state.version} is ready.</span>
+      <span className="small">{t('AgentDesk {version} is ready.', { version: state.version })}</span>
       <button
         className="small-btn"
         onClick={() => window.agentDesk.updates.install().catch((err: unknown) => setError(errorText(err)))}
-        title="Replies in progress are stopped; the update is installed and AgentDesk starts again"
+        title={t('Replies in progress are stopped; the update is installed and AgentDesk starts again')}
       >
-        Restart to update
+        {t('Restart to update')}
       </button>
       {error && <p className="error small">{error}</p>}
     </div>

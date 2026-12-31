@@ -1,7 +1,9 @@
 import { useState, type FormEvent, type KeyboardEvent } from 'react';
 import type { Message, TokenUsage, Workspace } from '../../shared/domain';
-import { describeLimit, limitIn, limitProblem, namesSeveralLimits } from '../../shared/ruleLimit';
+import { limitIn, namesSeveralLimits } from '../../shared/ruleLimit';
+import { describeLimit, limitProblem } from './limitText';
 import { errorText, useActiveReplies, useConversations, useUsage, useWorkspaceRules } from './data';
+import { locale, number, t } from './i18n';
 
 /** Writes a rule: for all departments or one, on its own or about a message. */
 export function RuleForm({
@@ -48,7 +50,7 @@ export function RuleForm({
     <form className={message ? 'rule-add rule-bubble' : 'rule-add'} onSubmit={save}>
       {message && (
         <p className="small muted">
-          Your rule about this message. Agents see the message with it, so they know what you mean.
+          {t('Your rule about this message. Agents see the message with it, so they know what you mean.')}
         </p>
       )}
       <textarea
@@ -57,31 +59,31 @@ export function RuleForm({
         value={text}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={onKeyDown}
-        placeholder={message ? 'e.g. Write at most 250 tokens per message.' : 'e.g. Always write tests.'}
-        aria-label="New rule"
+        placeholder={message ? t('e.g. Write at most 250 tokens per message.') : t('e.g. Always write tests.')}
+        aria-label={t('New rule')}
       />
       {limit && !problem && (
         <p className="small rule-limit" role="status">
-          AgentDesk will enforce this: {describeLimit(limit)}
-          {namesSeveralLimits(text) && ' Only one limit fits in a rule: add the other one as its own rule.'}
+          {t('AgentDesk will enforce this: {limit}', { limit: describeLimit(limit) })}
+          {namesSeveralLimits(text) && ` ${t('Only one limit fits in a rule: add the other one as its own rule.')}`}
         </p>
       )}
       {problem && <p className="error small">{problem}</p>}
       <div className="rule-actions">
-        <select value={scope} onChange={(e) => setScope(e.target.value)} aria-label="Who the rule is for">
-          <option value="">All departments</option>
+        <select value={scope} onChange={(e) => setScope(e.target.value)} aria-label={t('Who the rule is for')}>
+          <option value="">{t('All departments')}</option>
           {choices.map((d) => (
             <option key={d.id} value={d.id}>
-              Only #{d.title}
+              {t('Only #{department}', { department: d.title })}
             </option>
           ))}
         </select>
         <button type="submit" className={message ? 'small-btn' : 'secondary small-btn'} disabled={!text.trim() || !!problem}>
-          {message ? 'Save rule' : 'Add rule'}
+          {message ? t('Save rule') : t('Add rule')}
         </button>
         {onDone && (
           <button type="button" className="secondary small-btn" onClick={onDone}>
-            Cancel
+            {t('Cancel')}
           </button>
         )}
       </div>
@@ -108,10 +110,10 @@ export function CompanyRules({ workspace }: { workspace: Workspace }) {
   return (
     <section aria-labelledby="company-rules">
       <h3 className="field-label" id="company-rules">
-        Company rules
+        {t('Company rules')}
       </h3>
       <p className="muted small">
-        Only you make rules, and agents keep to them. Add one here, or choose Make a rule in the ⋯ menu of a message. What you write in a chat is not a rule.
+        {t('Only you make rules, and agents keep to them. Add one here, or choose Make a rule in the ⋯ menu of a message. What you write in a chat is not a rule.')}
       </p>
       {rules.isError && <p className="error small">{errorText(rules.error)}</p>}
       {rules.data && rules.data.length > 0 && (
@@ -121,17 +123,17 @@ export function CompanyRules({ workspace }: { workspace: Workspace }) {
               <p className="rule-text small">{rule.text}</p>
               {rule.about && (
                 <blockquote className="rule-quote small muted" title={rule.about.text}>
-                  {rule.about.author === 'you' ? 'You' : rule.about.author}: {rule.about.text}
+                  {rule.about.author === 'you' ? t('You') : rule.about.author}: {rule.about.text}
                 </blockquote>
               )}
-              {rule.limit && <p className="small muted">Enforced: {describeLimit(rule.limit)}</p>}
+              {rule.limit && <p className="small muted">{t('Enforced: {limit}', { limit: describeLimit(rule.limit) })}</p>}
               <div className="rule-meta small muted">
                 <span>
-                  {rule.conversationId ? `Only #${departments.find((d) => d.id === rule.conversationId)?.title ?? '…'}` : 'All departments'} ·{' '}
-                  {new Date(rule.createdAt).toLocaleDateString()}
+                  {rule.conversationId ? t('Only #{department}', { department: departments.find((d) => d.id === rule.conversationId)?.title ?? '…' }) : t('All departments')} ·{' '}
+                  {new Date(rule.createdAt).toLocaleDateString(locale())}
                 </span>
-                <button className="secondary small-btn" onClick={() => void remove(rule.id)} aria-label={`Remove the rule ${rule.text}`}>
-                  Remove
+                <button className="secondary small-btn" onClick={() => void remove(rule.id)} aria-label={t('Remove the rule {rule}', { rule: rule.text })}>
+                  {t('Remove')}
                 </button>
               </div>
             </li>
@@ -144,7 +146,7 @@ export function CompanyRules({ workspace }: { workspace: Workspace }) {
   );
 }
 
-const total = (usage: TokenUsage) => (usage.inputTokens + usage.outputTokens).toLocaleString();
+const total = (usage: TokenUsage) => number(usage.inputTokens + usage.outputTokens);
 
 /** What the agents used, and a way to stop them all. */
 export function TokenUse({ workspace }: { workspace: Workspace }) {
@@ -155,12 +157,12 @@ export function TokenUse({ workspace }: { workspace: Workspace }) {
   return (
     <section aria-labelledby="token-use">
       <h3 className="field-label" id="token-use">
-        Token use
+        {t('Token use')}
       </h3>
       {usage && (
         <>
           <p className="small">
-            Today {total(usage.today)} · last 7 days {total(usage.week)}
+            {t('Today {today} · last 7 days {week}', { today: total(usage.today), week: total(usage.week) })}
           </p>
           {usage.departments.length > 1 && (
             <ul className="usage-list small muted">
@@ -173,13 +175,13 @@ export function TokenUse({ workspace }: { workspace: Workspace }) {
           )}
         </>
       )}
-      <p className="muted small">To set a limit, make it a rule, e.g. “At most 40,000 tokens per request”.</p>
+      <p className="muted small">{t('To set a limit, make it a rule, e.g. “At most 40,000 tokens per request”.')}</p>
       {error && <p className="error small">{error}</p>}
       {active.length > 0 && (
         <p className="small">
-          {active.length} {active.length === 1 ? 'reply' : 'replies'} in progress{' '}
+          {t(active.length === 1 ? '{n} reply in progress' : '{n} replies in progress', { n: active.length })}{' '}
           <button className="secondary small-btn" onClick={() => void window.agentDesk.runs.cancelWorkspace(workspace.id).catch((err: unknown) => setError(errorText(err)))}>
-            Stop all agents
+            {t('Stop all agents')}
           </button>
         </p>
       )}

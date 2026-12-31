@@ -5,8 +5,9 @@ import type { Agent, Conversation, Provider, ToolAccess, Workspace } from '../..
 import { errorText, useAgents, useConversations, useMembers, useProviders } from './data';
 import { ModelPicker } from './ModelPicker';
 import { NewProviderForm } from './ProvidersSettings';
+import { t, type Label } from './i18n';
 
-export const ACCESS_LABEL: Record<ToolAccess, string> = {
+export const ACCESS_LABEL: Record<ToolAccess, Label> = {
   write: 'Read and change files, tasks',
   read: 'Read files, tasks',
   none: 'No tools (chat only)'
@@ -22,7 +23,7 @@ export function AgentsBar({ workspace, conversation }: { workspace: Workspace; c
   const [error, setError] = useState<string | null>(null);
 
   const remove = async (agent: Agent) => {
-    if (!window.confirm(`Remove @${agent.name} from #${conversation.title}?\n\nIts settings are deleted; its past messages stay.`)) return;
+    if (!window.confirm(t('Remove @{agent} from #{department}?\n\nIts settings are deleted; its past messages stay.', { agent: agent.name, department: conversation.title }))) return;
     setError(null);
     try {
       await window.agentDesk.agents.remove(agent.id);
@@ -33,31 +34,31 @@ export function AgentsBar({ workspace, conversation }: { workspace: Workspace; c
 
   return (
     <div className="agents-bar">
-      <span className="muted small">Agents:</span>
-      {members.data?.length === 0 && <span className="muted small">none yet</span>}
+      <span className="muted small">{t('Agents:')}</span>
+      {members.data?.length === 0 && <span className="muted small">{t('none yet')}</span>}
       {members.data?.map((agent) => (
         <span className="chip" key={agent.id}>
           <button
             className="chip-name"
             onClick={() => setEditing(agent)}
-            title={`${agent.description ? `${agent.description}\n` : ''}${agent.model}\n${ACCESS_LABEL[agent.toolAccess]}\nClick to change`}
+            title={`${agent.description ? `${agent.description}\n` : ''}${agent.model}\n${t(ACCESS_LABEL[agent.toolAccess])}\n${t('Click to change')}`}
           >
             @{agent.name}
-            {!agent.providerId && <span className="error"> (no provider)</span>}
+            {!agent.providerId && <span className="error"> {t('(no provider)')}</span>}
           </button>
-          <button className="chip-x" aria-label={`Remove @${agent.name}`} title="Remove" onClick={() => void remove(agent)}>
+          <button className="chip-x" aria-label={t('Remove @{agent}', { agent: agent.name })} title={t('Remove')} onClick={() => void remove(agent)}>
             ×
           </button>
         </span>
       ))}
       <button className="secondary small-btn" onClick={() => setEditing('new')}>
-        + Add agent
+        {t('+ Add agent')}
       </button>
       {members.isError && <span className="error small">{errorText(members.error)}</span>}
       {error && <span className="error small">{error}</span>}
       {editing && (
         <Dialog
-          title={editing === 'new' ? `Add an agent to #${conversation.title}` : `@${editing.name} in #${conversation.title}`}
+          title={editing === 'new' ? t('Add an agent to #{department}', { department: conversation.title }) : t('@{agent} in #{department}', { agent: editing.name, department: conversation.title })}
           onClose={() => setEditing(null)}
         >
           <AgentSetup
@@ -110,7 +111,7 @@ interface SetupProps {
 function AgentSetup(props: SetupProps) {
   const providers = useProviders();
   if (providers.isError) return <p className="error">{errorText(providers.error)}</p>;
-  if (!providers.data) return <p className="muted">Loading…</p>;
+  if (!providers.data) return <p className="muted">{t('Loading…')}</p>;
   // The workspace's own providers come first, then the general ones.
   const own = providers.data.filter((p) => p.workspaceId === props.workspace.id);
   const general = providers.data.filter((p) => p.workspaceId === null);
@@ -183,8 +184,8 @@ function AgentForm({ workspace, conversation, agent, members, onDone, own, gener
       <>
         <p className="muted">
           {providers.length === 0
-            ? `Agents get their models from a provider, such as OpenRouter. Add one for ${workspace.name} with its API key first.`
-            : `The new provider is for ${workspace.name} only.`}
+            ? t('Agents get their models from a provider, such as OpenRouter. Add one for {workspace} with its API key first.', { workspace: workspace.name })
+            : t('The new provider is for {workspace} only.', { workspace: workspace.name })}
         </p>
         <NewProviderForm
           workspaceId={workspace.id}
@@ -209,7 +210,7 @@ function AgentForm({ workspace, conversation, agent, members, onDone, own, gener
       {!agent && <CopyFrom workspaceId={workspace.id} onCopy={copyFrom} />}
       <div className="form-grid">
         <div className="model-picker">
-          <label htmlFor="agent-provider">Provider</label>
+          <label htmlFor="agent-provider">{t('Provider')}</label>
           <select
             id="agent-provider"
             value={form.providerId ?? ''}
@@ -218,17 +219,17 @@ function AgentForm({ workspace, conversation, agent, members, onDone, own, gener
               if (provider) chooseProvider(provider);
             }}
           >
-            {!form.providerId && <option value="">Choose…</option>}
+            {!form.providerId && <option value="">{t('Choose…')}</option>}
             {own.length > 0 && <optgroup label={workspace.name}>{own.map(option)}</optgroup>}
-            {general.length > 0 && <optgroup label="General">{general.map(option)}</optgroup>}
+            {general.length > 0 && <optgroup label={t('General')}>{general.map(option)}</optgroup>}
           </select>
           <button type="button" className="link-btn small add-provider" onClick={() => setAddingProvider(true)}>
-            Add another provider…
+            {t('Add another provider…')}
           </button>
         </div>
         <ModelPicker providerId={form.providerId} value={form.model} onChange={(model) => set('model', model)} onPick={pickModel} />
         <label>
-          Name (used as @mention)
+          {t('Name (used as @mention)')}
           <input
             value={form.name}
             onChange={(e) => {
@@ -240,19 +241,19 @@ function AgentForm({ workspace, conversation, agent, members, onDone, own, gener
           />
         </label>
         <label>
-          Description
-          <input value={form.description} onChange={(e) => set('description', e.target.value)} placeholder="What this agent is for" />
+          {t('Description')}
+          <input value={form.description} onChange={(e) => set('description', e.target.value)} placeholder={t('What this agent is for')} />
         </label>
         <label>
-          Tools
+          {t('Tools')}
           <select value={form.toolAccess} onChange={(e) => set('toolAccess', e.target.value as ToolAccess)}>
             {(Object.keys(ACCESS_LABEL) as ToolAccess[]).map((access) => (
               <option key={access} value={access}>
-                {ACCESS_LABEL[access]}
+                {t(ACCESS_LABEL[access])}
               </option>
             ))}
           </select>
-          <span className="muted small">Changes wait for your approval unless the workspace applies them automatically.</span>
+          <span className="muted small">{t('Changes wait for your approval unless the workspace applies them automatically.')}</span>
         </label>
         <div className="field">
           <label className="check">
@@ -262,29 +263,29 @@ function AgentForm({ workspace, conversation, agent, members, onDone, own, gener
               disabled={form.toolAccess !== 'write'}
               onChange={(e) => set('canRunCommands', e.target.checked)}
             />
-            Can ask to run commands
+            {t('Can ask to run commands')}
           </label>
           <span className="muted small">
             {form.toolAccess === 'write'
-              ? 'Shell commands such as builds and tests. Each one waits for your approval, unless you allowed that exact command.'
-              : 'Needs the "Read and change files" tools.'}
+              ? t('Shell commands such as builds and tests. Each one waits for your approval, unless you allowed that exact command.')
+              : t('Needs the "Read and change files" tools.')}
           </span>
         </div>
         {members.some((m) => m.id !== agent?.id) && (
           <div className="field">
             <label className="check">
               <input type="checkbox" checked={contact} disabled={isContact} onChange={(e) => setContact(e.target.checked)} />
-              Answers for #{conversation.title}
+              {t('Answers for #{department}', { department: conversation.title })}
             </label>
             <span className="muted small">
               {isContact
-                ? 'Gets what other departments write to this one. Choose another agent for it there.'
-                : 'Gets what other departments write to this one, unless they name another agent.'}
+                ? t('Gets what other departments write to this one. Choose another agent for it there.')
+                : t('Gets what other departments write to this one, unless they name another agent.')}
             </span>
           </div>
         )}
         <label>
-          Max steps per reply
+          {t('Max steps per reply')}
           <input
             type="number"
             min={1}
@@ -293,25 +294,25 @@ function AgentForm({ workspace, conversation, agent, members, onDone, own, gener
             disabled={form.toolAccess === 'none'}
             onChange={(e) => set('maxSteps', e.target.valueAsNumber)}
           />
-          <span className="muted small">Each step is one model call; at the limit the agent sums up and stops.</span>
+          <span className="muted small">{t('Each step is one model call; at the limit the agent sums up and stops.')}</span>
         </label>
       </div>
       <label>
-        Instructions for this department (system prompt)
+        {t('Instructions for this department (system prompt)')}
         <textarea
           rows={4}
           value={form.systemPrompt}
           onChange={(e) => set('systemPrompt', e.target.value)}
-          placeholder="e.g. You are a careful senior TypeScript developer. Keep answers short."
+          placeholder={t('e.g. You are a careful senior TypeScript developer. Keep answers short.')}
         />
       </label>
       {error && <p className="error">{error}</p>}
       <div className="form-actions">
         <button type="submit" disabled={busy || !form.name.trim() || !form.model.trim() || !form.providerId || !Number.isInteger(form.maxSteps)}>
-          {agent ? 'Save' : 'Add agent'}
+          {agent ? t('Save') : t('Add agent')}
         </button>
         <button type="button" className="secondary" onClick={onDone}>
-          Cancel
+          {t('Cancel')}
         </button>
       </div>
     </form>
@@ -328,7 +329,7 @@ function CopyFrom({ workspaceId, onCopy }: { workspaceId: string; onCopy(agent: 
   const where = (agent: Agent) => departments.find((d) => d.id === agent.conversationId)?.title;
   return (
     <label>
-      Copy settings from (optional)
+      {t('Copy settings from (optional)')}
       <select
         defaultValue=""
         onChange={(e) => {
@@ -336,10 +337,10 @@ function CopyFrom({ workspaceId, onCopy }: { workspaceId: string; onCopy(agent: 
           if (source) onCopy(source);
         }}
       >
-        <option value="">Start fresh</option>
+        <option value="">{t('Start fresh')}</option>
         {all.map((a) => (
           <option key={a.id} value={a.id}>
-            @{a.name} {where(a) ? `in #${where(a)}` : '(no department)'} · {a.model}
+            @{a.name} {where(a) ? t('in #{department}', { department: where(a)! }) : t('(no department)')} · {a.model}
           </option>
         ))}
       </select>
@@ -354,17 +355,16 @@ export function SpareAgents() {
   if (agents.length === 0) return null;
 
   const remove = (agent: Agent) => {
-    if (!window.confirm(`Delete @${agent.name} and its settings?`)) return;
+    if (!window.confirm(t('Delete @{agent} and its settings?', { agent: agent.name }))) return;
     setError(null);
     window.agentDesk.agents.remove(agent.id).catch((err: unknown) => setError(errorText(err)));
   };
 
   return (
     <div className="card">
-      <h2>Agents without a department</h2>
+      <h2>{t('Agents without a department')}</h2>
       <p className="muted">
-        Agents now belong to a department. These weren't in any conversation; to use one, choose it under "Copy settings from" when
-        you add an agent to a department.
+        {t("Agents now belong to a department. These weren't in any conversation; to use one, choose it under \"Copy settings from\" when you add an agent to a department.")}
       </p>
       <div className="item-list">
         {agents.map((agent) => (
@@ -374,7 +374,7 @@ export function SpareAgents() {
               <span className="muted small">{agent.model}</span>
               <div className="item-actions">
                 <button className="secondary danger small-btn" onClick={() => remove(agent)}>
-                  Delete
+                  {t('Delete')}
                 </button>
               </div>
             </div>

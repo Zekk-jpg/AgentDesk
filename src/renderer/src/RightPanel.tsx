@@ -6,8 +6,11 @@ import { errorText, useChangeSets, useCommandRules, useTasks } from './data';
 import { WorkspaceProviders } from './ProvidersSettings';
 import { CompanyRules, TokenUse } from './CompanyRules';
 import { TasksPanel } from './TasksPanel';
+import { rich, t, type Label } from './i18n';
 
 export type PanelTab = 'workspace' | 'changes' | 'tasks' | 'activity';
+
+const TAB_LABEL: Record<PanelTab, Label> = { workspace: 'Workspace', changes: 'Changes', tasks: 'Tasks', activity: 'Activity' };
 
 export function RightPanel({
   workspace,
@@ -31,18 +34,18 @@ export function RightPanel({
   const open = useTasks(workspace.id).data?.filter((t) => t.status !== 'done').length ?? 0;
 
   return (
-    <aside className="panel" aria-label="Details">
+    <aside className="panel" aria-label={t('Details')}>
       <div className="tabs" role="tablist">
-        {(['workspace', 'changes', 'tasks', 'activity'] as const).map((t) => (
-          <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? 'tab active' : 'tab'} onClick={() => onTab(t)}>
-            {t[0]!.toUpperCase() + t.slice(1)}
-            {t === 'changes' && pending > 0 && (
-              <span className="count" aria-label={`${pending} waiting for review`}>
+        {(Object.keys(TAB_LABEL) as PanelTab[]).map((name) => (
+          <button key={name} role="tab" aria-selected={tab === name} className={tab === name ? 'tab active' : 'tab'} onClick={() => onTab(name)}>
+            {t(TAB_LABEL[name])}
+            {name === 'changes' && pending > 0 && (
+              <span className="count" aria-label={t('{n} waiting for review', { n: pending })}>
                 {pending}
               </span>
             )}
-            {t === 'tasks' && open > 0 && (
-              <span className="count count-quiet" aria-label={`${open} open`}>
+            {name === 'tasks' && open > 0 && (
+              <span className="count count-quiet" aria-label={t('{n} open', { n: open })}>
                 {open}
               </span>
             )}
@@ -59,7 +62,7 @@ export function RightPanel({
   );
 }
 
-const MODES: { value: ApprovalMode; label: string; help: string }[] = [
+const MODES: { value: ApprovalMode; label: Label; help: Label }[] = [
   { value: 'approval', label: 'Ask me first', help: 'Agent changes wait for your approval before touching files.' },
   { value: 'auto', label: 'Apply automatically', help: 'Agent changes are written right away; you can still undo them.' }
 ];
@@ -86,7 +89,10 @@ function WorkspaceDetails({ workspace }: { workspace: Workspace }) {
 
   const remove = () => {
     const ok = window.confirm(
-      `Remove "${workspace.name}" from AgentDesk?\n\nIts departments will be deleted with their agents and messages, and so will its own providers with their API keys. The folder and its files are not touched.`
+      t(
+        'Remove "{name}" from AgentDesk?\n\nIts departments will be deleted with their agents and messages, and so will its own providers with their API keys. The folder and its files are not touched.',
+        { name: workspace.name }
+      )
     );
     if (ok) void run(() => window.agentDesk.workspaces.remove(workspace.id));
   };
@@ -95,16 +101,16 @@ function WorkspaceDetails({ workspace }: { workspace: Workspace }) {
     <div className="details">
       <form onSubmit={saveName}>
         <label className="field-label" htmlFor="ws-name">
-          Name
+          {t('Name')}
         </label>
         <input id="ws-name" value={name} onChange={(e) => setName(e.target.value)} onBlur={() => saveName()} />
       </form>
 
       <div>
-        <span className="field-label">Folder</span>
+        <span className="field-label">{t('Folder')}</span>
         <p className="mono path">{workspace.rootPath}</p>
         <button className="secondary small-btn" onClick={() => void run(() => window.agentDesk.workspaces.reveal(workspace.id))}>
-          Open folder
+          {t('Open folder')}
         </button>
       </div>
 
@@ -115,7 +121,7 @@ function WorkspaceDetails({ workspace }: { workspace: Workspace }) {
       <TokenUse workspace={workspace} />
 
       <fieldset>
-        <legend className="field-label">Agent changes</legend>
+        <legend className="field-label">{t('Agent changes')}</legend>
         {MODES.map((mode) => (
           <label key={mode.value} className="radio">
             <input
@@ -125,8 +131,8 @@ function WorkspaceDetails({ workspace }: { workspace: Workspace }) {
               onChange={() => void run(() => window.agentDesk.workspaces.update(workspace.id, { approvalMode: mode.value }))}
             />
             <span>
-              {mode.label}
-              <small className="muted">{mode.help}</small>
+              {t(mode.label)}
+              <small className="muted">{t(mode.help)}</small>
             </span>
           </label>
         ))}
@@ -137,14 +143,14 @@ function WorkspaceDetails({ workspace }: { workspace: Workspace }) {
       {error && <p className="error small">{error}</p>}
 
       <button className="danger small-btn" onClick={remove}>
-        Remove workspace
+        {t('Remove workspace')}
       </button>
     </div>
   );
 }
 
 const CHANGES_TEXT = (applyChanges: boolean | null) =>
-  applyChanges === null ? 'Asks when there are unapplied changes' : applyChanges ? 'Applies unapplied changes first' : 'Runs without unapplied changes';
+  applyChanges === null ? t('Asks when there are unapplied changes') : applyChanges ? t('Applies unapplied changes first') : t('Runs without unapplied changes');
 
 /** Commands allowed to run without asking (added from the approval card). */
 function AllowedCommands({ workspaceId }: { workspaceId: string }) {
@@ -159,11 +165,11 @@ function AllowedCommands({ workspaceId }: { workspaceId: string }) {
   return (
     <section aria-labelledby="allowed-commands">
       <h3 className="field-label" id="allowed-commands">
-        Allowed commands
+        {t('Allowed commands')}
       </h3>
       {rules.isError && <p className="error small">{errorText(rules.error)}</p>}
       {rules.data?.length === 0 && (
-        <p className="muted small">None. Every command an agent wants to run waits for your approval; you can allow one from there.</p>
+        <p className="muted small">{t('None. Every command an agent wants to run waits for your approval; you can allow one from there.')}</p>
       )}
       {rules.data && rules.data.length > 0 && (
         <ul className="rule-list">
@@ -174,13 +180,13 @@ function AllowedCommands({ workspaceId }: { workspaceId: string }) {
                 <span>
                   {rule.cwd ? (
                     <>
-                      In <span className="mono">{rule.cwd}</span> ·{' '}
+                      {rich('In {folder}', { folder: <span className="mono">{rule.cwd}</span> })} ·{' '}
                     </>
                   ) : null}
                   {CHANGES_TEXT(rule.applyChanges)}
                 </span>
-                <button className="secondary small-btn" onClick={() => remove(rule)} aria-label={`Remove the allowed command ${rule.command}`}>
-                  Remove
+                <button className="secondary small-btn" onClick={() => remove(rule)} aria-label={t('Remove the allowed command {command}', { command: rule.command })}>
+                  {t('Remove')}
                 </button>
               </div>
             </li>

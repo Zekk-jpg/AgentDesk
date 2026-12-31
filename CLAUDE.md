@@ -19,4 +19,6 @@ Config files use `.mts` so they still load as ESM.
 Before finishing a change: `npm run typecheck` and `npm test`. For UI changes, also run the
 app (`npm run dev`) with `AGENTDESK_DATA_DIR` pointing at a throwaway folder.
 
-UI text is English; the user communicates in Turkish.
+The interface is in English and Turkish: write UI text in English with `t`/`rich` from
+`src/renderer/src/i18n.ts` and add its translation to `tr.ts`. Everything else (code, main-process
+messages, prompts, docs) is English only. The user communicates in Turkish.

@@ -2,8 +2,9 @@ import { useState, type FormEvent } from 'react';
 import type { TaskAssigneeInput } from '../../shared/api';
 import type { Agent, Task, TaskStatus, Workspace } from '../../shared/domain';
 import { errorText, useAgents, useConversations, useTasks } from './data';
+import { locale, t, type Label } from './i18n';
 
-const COLUMNS: { status: TaskStatus; label: string }[] = [
+const COLUMNS: { status: TaskStatus; label: Label }[] = [
   { status: 'doing', label: 'In progress' },
   { status: 'todo', label: 'To do' },
   { status: 'done', label: 'Done' }
@@ -66,18 +67,20 @@ export function TasksPanel({
   return (
     <div className="tasks">
       <form className="task-add" onSubmit={add}>
-        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="New task…" aria-label="New task title" />
+        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t('New task…')} aria-label={t('New task title')} />
         <button type="submit" className="small-btn" disabled={!title.trim()}>
-          Add
+          {t('Add')}
         </button>
       </form>
       {error && <p className="error small">{error}</p>}
       {tasks.isSuccess && list.length === 0 && (
         <p className="muted small">
-          No tasks yet. Add one here, or ask an agent to plan the work; agents with tools can create and update tasks.
+          {t('No tasks yet. Add one here, or ask an agent to plan the work; agents with tools can create and update tasks.')}
         </p>
       )}
-      {COLUMNS.map(({ status, label }) => {
+      {COLUMNS.map((column) => {
+        const { status } = column;
+        const label = t(column.label);
         const group = list.filter((t) => t.status === status);
         if (group.length === 0) return null;
         const folded = status === 'done' && !showDone;
@@ -140,14 +143,14 @@ function TaskItem({
   };
 
   const remove = () => {
-    if (window.confirm(`Delete task #${task.number} "${task.title}"?`)) void act(() => window.agentDesk.tasks.remove(task.id));
+    if (window.confirm(t('Delete task #{number} "{title}"?', { number: task.number, title: task.title }))) void act(() => window.agentDesk.tasks.remove(task.id));
   };
 
   const agent = task.assignee?.kind === 'agent' ? task.assignee : null;
   // The agent answers in its own department, so that one is opened to show the reply.
   const ask = async (department: string, name: string) => {
     const sent = await act(() =>
-      window.agentDesk.messages.send(department, `@${name} please work on task #${task.number}: ${task.title}`)
+      window.agentDesk.messages.send(department, t('@{agent} please work on task #{number}: {title}', { agent: name, number: task.number, title: task.title }))
     );
     if (sent && department !== conversationId) onOpenConversation(department);
   };
@@ -155,15 +158,15 @@ function TaskItem({
   if (editing) {
     return (
       <form className="task task-edit" onSubmit={save}>
-        <input value={title} onChange={(e) => setTitle(e.target.value)} aria-label="Title" autoFocus />
-        <textarea rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Notes" aria-label="Notes" />
+        <input value={title} onChange={(e) => setTitle(e.target.value)} aria-label={t('Title')} autoFocus />
+        <textarea rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={t('Notes')} aria-label={t('Notes')} />
         <label className="small">
-          Due
+          {t('Due')}
           <input type="datetime-local" value={due} onChange={(e) => setDue(e.target.value)} />
         </label>
         <div className="form-actions">
           <button type="submit" className="small-btn" disabled={!title.trim()}>
-            Save
+            {t('Save')}
           </button>
           <button
             type="button"
@@ -175,7 +178,7 @@ function TaskItem({
               setEditing(false);
             }}
           >
-            Cancel
+            {t('Cancel')}
           </button>
         </div>
       </form>
@@ -188,10 +191,10 @@ function TaskItem({
         <input
           type="checkbox"
           checked={task.status === 'done'}
-          aria-label={task.status === 'done' ? 'Mark as not done' : 'Mark as done'}
+          aria-label={task.status === 'done' ? t('Mark as not done') : t('Mark as done')}
           onChange={(e) => void update({ status: e.target.checked ? 'done' : 'todo' })}
         />
-        <span className="task-title" onDoubleClick={() => setEditing(true)} title="Double-click to edit">
+        <span className="task-title" onDoubleClick={() => setEditing(true)} title={t('Double-click to edit')}>
           <span className="muted">#{task.number}</span> {task.title}
         </span>
       </div>
@@ -199,16 +202,16 @@ function TaskItem({
       <div className="task-meta">
         <select
           value={task.status}
-          aria-label="Status"
+          aria-label={t('Status')}
           onChange={(e) => void update({ status: e.target.value as TaskStatus })}
         >
-          <option value="todo">To do</option>
-          <option value="doing">In progress</option>
-          <option value="done">Done</option>
+          <option value="todo">{t('To do')}</option>
+          <option value="doing">{t('In progress')}</option>
+          <option value="done">{t('Done')}</option>
         </select>
-        <select value={assigneeValue(task)} aria-label="Assignee" onChange={(e) => void update({ assignee: toAssignee(e.target.value) })}>
-          <option value="">Unassigned</option>
-          <option value="user">You</option>
+        <select value={assigneeValue(task)} aria-label={t('Assignee')} onChange={(e) => void update({ assignee: toAssignee(e.target.value) })}>
+          <option value="">{t('Unassigned')}</option>
+          <option value="user">{t('You')}</option>
           {agents.map((a) => (
             <option key={a.id} value={a.id}>
               {agentLabel(a)}
@@ -217,28 +220,31 @@ function TaskItem({
           {agent && !agents.some((a) => a.id === agent.agentId) && <option value={agent.agentId}>@{agent.name}</option>}
         </select>
         {agent?.conversationId && task.status !== 'done' && (
-          <button className="secondary small-btn" onClick={() => void ask(agent.conversationId!, agent.name)} title={`Ask @${agent.name} in #${agent.department}`}>
-            Ask
+          <button className="secondary small-btn" onClick={() => void ask(agent.conversationId!, agent.name)} title={t('Ask @{agent} in #{department}', { agent: agent.name, department: agent.department ?? '' })}>
+            {t('Ask')}
           </button>
         )}
         <span className="task-actions">
           <button className="icon-btn small" onClick={() => {
               setDue(toInput(task.dueAt));
               setEditing(true);
-            }} aria-label={`Edit task #${task.number}`} title="Edit">
+            }} aria-label={t('Edit task #{number}', { number: task.number })} title={t('Edit')}>
             ✎
           </button>
-          <button className="icon-btn small" onClick={remove} aria-label={`Delete task #${task.number}`} title="Delete">
+          <button className="icon-btn small" onClick={remove} aria-label={t('Delete task #{number}', { number: task.number })} title={t('Delete')}>
             ×
           </button>
         </span>
       </div>
       <p className="muted small task-by">
-        by {task.createdBy}
+        {t('by {name}', { name: task.createdBy === 'you' ? t('you') : task.createdBy })}
         {task.dueAt && (
           <span className={overdue ? 'error' : undefined}>
             {' '}
-            · {overdue ? 'overdue since' : 'due'} {new Date(task.dueAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}
+            ·{' '}
+            {t(overdue ? 'overdue since {time}' : 'due {time}', {
+              time: new Date(task.dueAt).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'short' })
+            })}
           </span>
         )}
       </p>

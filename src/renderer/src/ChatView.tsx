@@ -4,6 +4,7 @@ import { REPORT_AI_CONTENT_URL } from '../../shared/links';
 import { RuleForm } from './CompanyRules';
 import { AgentsBar } from './DepartmentAgents';
 import { errorText, useChangeSets, useImageUrl, useLiveCommands, useMembers, useMessages, useRunSteps, useConversations, useSummary, useWorkspaceRules } from './data';
+import { locale, number, rich, t, type Label } from './i18n';
 
 /** Matches the main process's limits, so mistakes show before sending. */
 const MAX_IMAGES = 4;
@@ -46,12 +47,14 @@ function SummaryNote({ conversationId }: { conversationId: string }) {
   return (
     <details className="summary-note">
       <summary className="small muted">
-        Agents see a summary of the first {summary.messageCount} messages instead of the messages themselves.
+        {t('Agents see a summary of the first {n} messages instead of the messages themselves.', { n: summary.messageCount })}
       </summary>
       <div className="summary-text small">{summary.content}</div>
       <p className="muted small">
-        Written by @{summary.agentName ?? 'agent'}
-        {summary.model && ` (${summary.model})`} on {new Date(summary.createdAt).toLocaleString()}.
+        {t('Written by {author} on {time}.', {
+          author: `@${summary.agentName ?? t('agent')}${summary.model ? ` (${summary.model})` : ''}`,
+          time: new Date(summary.createdAt).toLocaleString(locale())
+        })}
       </p>
     </details>
   );
@@ -77,7 +80,7 @@ function ChatHeader({ conversation, workspace }: { conversation: Conversation; w
   };
 
   const remove = async () => {
-    if (!window.confirm(`Delete "${conversation.title}" with its agents and all of its messages? This cannot be undone.`)) return;
+    if (!window.confirm(t('Delete "{name}" with its agents and all of its messages? This cannot be undone.', { name: conversation.title }))) return;
     try {
       await window.agentDesk.conversations.delete(conversation.id);
     } catch (err) {
@@ -100,21 +103,21 @@ function ChatHeader({ conversation, workspace }: { conversation: Conversation; w
                 setEditing(false);
               }
             }}
-            aria-label="Department name"
+            aria-label={t('Department name')}
           />
         </form>
       ) : (
-        <h2 title="Double-click to rename" onDoubleClick={() => setEditing(true)}>
+        <h2 title={t('Double-click to rename')} onDoubleClick={() => setEditing(true)}>
           # {conversation.title}
         </h2>
       )}
       <span className="muted small header-path">{workspace.name}</span>
       <div className="header-actions">
         <button className="secondary small-btn" onClick={() => setEditing(true)}>
-          Rename
+          {t('Rename')}
         </button>
         <button className="secondary small-btn" onClick={remove}>
-          Delete
+          {t('Delete')}
         </button>
       </div>
       {error && <p className="error small header-error">{error}</p>}
@@ -159,12 +162,12 @@ function MessageList({
     <div className="messages" ref={scroller} onScroll={onScroll}>
       {query.hasNextPage && (
         <button className="secondary load-older" disabled={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>
-          {query.isFetchingNextPage ? 'Loading…' : 'Load older messages'}
+          {query.isFetchingNextPage ? t('Loading…') : t('Load older messages')}
         </button>
       )}
       {query.isError && <p className="error">{errorText(query.error)}</p>}
       {query.isSuccess && messages.length === 0 && (
-        <p className="muted empty-chat">No messages yet. Add an agent above, then write to it; with more than one agent, mention who should answer with @name. Write #department to ask another department.</p>
+        <p className="muted empty-chat">{t('No messages yet. Add an agent above, then write to it; with more than one agent, mention who should answer with @name. Write #department to ask another department.')}</p>
       )}
       {messages.map((m) => (
         <MessageItem
@@ -182,8 +185,6 @@ function MessageList({
   );
 }
 
-const formatTokens = (n: number) => n.toLocaleString();
-
 function MessageItem({
   message,
   waiting,
@@ -200,9 +201,9 @@ function MessageItem({
   onReviewChanges(changeSetId: string): void;
   onOpenConversation(id: string): void;
 }) {
-  const time = new Date(message.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const time = new Date(message.createdAt).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' });
   const author =
-    message.authorKind === 'agent' ? `@${message.authorName ?? 'agent'}` : message.authorKind === 'user' ? 'You' : 'System';
+    message.authorKind === 'agent' ? `@${message.authorName ?? t('agent')}` : message.authorKind === 'user' ? t('You') : t('System');
   const streaming = message.status === 'streaming';
   const from = message.from;
   const open = from?.conversationId ? () => onOpenConversation(from.conversationId!) : null;
@@ -212,18 +213,18 @@ function MessageItem({
   const steps = useRunSteps(message.authorKind === 'agent' ? message.runId : null).data ?? [];
   const current = streaming ? steps.findLast((s) => s.status === 'running') : undefined;
   const activity = waiting
-    ? 'waiting for its turn…'
+    ? t('waiting for its turn…')
     : command?.state === 'awaiting-approval'
-      ? 'waiting for your approval…'
+      ? t('waiting for your approval…')
       : command?.state === 'running'
-        ? 'running a command…'
+        ? t('running a command…')
         : current
       ? `${current.name} ${current.target}…`
       : steps.length
-        ? 'working…'
+        ? t('working…')
         : message.content
-          ? 'writing…'
-          : 'thinking…';
+          ? t('writing…')
+          : t('thinking…');
 
   if (message.authorKind === 'system') {
     return (
@@ -233,7 +234,7 @@ function MessageItem({
           <>
             {' '}
             <button className="link-btn small" onClick={open}>
-              Open #{from!.department}
+              {t('Open #{department}', { department: from!.department })}
             </button>
           </>
         )}
@@ -258,9 +259,9 @@ function MessageItem({
         <span className="msg-author">{author}</span>
         {from && (
           <span className="muted small">
-            from{' '}
+            {t('from')}{' '}
             {open ? (
-              <button className="link-btn small" onClick={open} title={`Open #${from.department}`}>
+              <button className="link-btn small" onClick={open} title={t('Open #{department}', { department: from.department })}>
                 #{from.department}
               </button>
             ) : (
@@ -268,14 +269,14 @@ function MessageItem({
             )}
           </span>
         )}
-        <time dateTime={message.createdAt} title={new Date(message.createdAt).toLocaleString()}>
+        <time dateTime={message.createdAt} title={new Date(message.createdAt).toLocaleString(locale())}>
           {time}
         </time>
         {streaming && (
           <>
             <span className="muted small activity">{activity}</span>
             <button className="secondary small-btn stop-btn" disabled={stopping} onClick={() => void stop()}>
-              Stop
+              {t('Stop')}
             </button>
           </>
         )}
@@ -299,16 +300,16 @@ function MessageItem({
       {message.changeSetId && (
         <ChangesNote workspaceId={workspaceId} changeSetId={message.changeSetId} onReview={onReviewChanges} />
       )}
-      {message.status === 'cancelled' && <p className="muted small msg-note">Stopped.</p>}
+      {message.status === 'cancelled' && <p className="muted small msg-note">{t('Stopped.')}</p>}
       {message.error && <p className={`small msg-note ${message.status === 'error' ? 'error' : 'muted'}`}>{message.error}</p>}
       {message.usage && (
-        <p className="muted small msg-usage" title="Tokens used for this reply">
-          {formatTokens(message.usage.inputTokens)} in · {formatTokens(message.usage.outputTokens)} out
+        <p className="muted small msg-usage" title={t('Tokens used for this reply')}>
+          {t('{input} in · {output} out', { input: number(message.usage.inputTokens), output: number(message.usage.outputTokens) })}
         </p>
       )}
       {rules.map((r) => (
         <p key={r.id} className="small msg-rule">
-          <strong>Rule</strong> ({r.conversationId ? 'this department' : 'all departments'}): {r.text}
+          <strong>{t('Rule')}</strong> ({r.conversationId ? t('this department') : t('all departments')}): {r.text}
         </p>
       ))}
     </article>
@@ -333,7 +334,7 @@ function MessageMenu({ onMakeRule, reportable }: { onMakeRule(): void; reportabl
 
   return (
     <div className="msg-menu" ref={root} onKeyDown={(e) => e.key === 'Escape' && setOpen(false)}>
-      <button className="icon-btn msg-menu-btn" onClick={() => setOpen(!open)} aria-label="Message menu" aria-haspopup="menu" aria-expanded={open} title="More">
+      <button className="icon-btn msg-menu-btn" onClick={() => setOpen(!open)} aria-label={t('Message menu')} aria-haspopup="menu" aria-expanded={open} title={t('More')}>
         ⋯
       </button>
       {open && (
@@ -346,7 +347,7 @@ function MessageMenu({ onMakeRule, reportable }: { onMakeRule(): void; reportabl
               onMakeRule();
             }}
           >
-            Make a rule
+            {t('Make a rule')}
           </button>
           {reportable && (
             <button
@@ -356,7 +357,7 @@ function MessageMenu({ onMakeRule, reportable }: { onMakeRule(): void; reportabl
                 window.open(REPORT_AI_CONTENT_URL);
               }}
             >
-              Report AI content…
+              {t('Report AI content…')}
             </button>
           )}
         </div>
@@ -371,7 +372,7 @@ function AttachedImage({ attachment }: { attachment: AttachmentInfo }) {
   const label = `${attachment.name} (${formatBytes(attachment.size)})`;
   if (!url) return <span className="msg-image placeholder" title={label} />;
   return (
-    <button type="button" className={`msg-image${large ? ' large' : ''}`} onClick={() => setLarge(!large)} title={label} aria-label={large ? `Shrink ${attachment.name}` : `Enlarge ${attachment.name}`}>
+    <button type="button" className={`msg-image${large ? ' large' : ''}`} onClick={() => setLarge(!large)} title={label} aria-label={t(large ? 'Shrink {image}' : 'Enlarge {image}', { image: attachment.name })}>
       <img src={url} alt={attachment.name} />
     </button>
   );
@@ -384,7 +385,7 @@ function formatBytes(n: number): string {
 function formatElapsed(since: string | null, now: number): string {
   if (!since) return '';
   const seconds = Math.max(0, Math.round((now - Date.parse(since)) / 1000));
-  return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+  return seconds < 60 ? t('{seconds} s', { seconds }) : t('{minutes} min {seconds} s', { minutes: Math.floor(seconds / 60), seconds: seconds % 60 });
 }
 
 /** A command an agent wants to run (with the user's choices) or is running (with its output so far). */
@@ -418,65 +419,74 @@ function CommandCard({ command }: { command: LiveCommand }) {
   };
 
   return (
-    <div className={`command-card${running ? ' running' : ' asking'}`} role="group" aria-label={running ? 'Running command' : 'Command waiting for approval'}>
+    <div className={`command-card${running ? ' running' : ' asking'}`} role="group" aria-label={running ? t('Running command') : t('Command waiting for approval')}>
       <p className="small command-head">
         {running ? (
           <>
-            Running{command.cwd && <> in <span className="mono">{command.cwd}</span></>} · {formatElapsed(command.startedAt, now)}
-            {command.allowedByRule && <span className="muted"> · allowed without asking</span>}
+            {command.cwd ? rich('Running in {folder}', { folder: <span className="mono">{command.cwd}</span> }) : t('Running')} · {formatElapsed(command.startedAt, now)}
+            {command.allowedByRule && <span className="muted"> · {t('allowed without asking')}</span>}
           </>
         ) : (
           <>
-            <strong>@{command.agentName}</strong> wants to run{command.cwd && <> in <span className="mono">{command.cwd}</span></>}:
+            {command.cwd
+              ? rich('{agent} wants to run in {folder}:', { agent: <strong>@{command.agentName}</strong>, folder: <span className="mono">{command.cwd}</span> })
+              : rich('{agent} wants to run:', { agent: <strong>@{command.agentName}</strong> })}
           </>
         )}
       </p>
       <pre className="command-line">{command.command}</pre>
       {running ? (
         <pre className="command-output" ref={output}>
-          {command.output || 'No output yet.'}
+          {command.output || t('No output yet.')}
         </pre>
       ) : (
         <>
           {files.length > 0 && (
             <p className="small">
-              This department has unapplied changes to {files.length} file{files.length === 1 ? '' : 's'} (
-              <span className="mono">{files.slice(0, 5).join(', ')}{files.length > 5 ? ', …' : ''}</span>). The command sees them only if you apply them
-              first.
+              {rich('This department has unapplied changes to {count} ({names}). The command sees them only if you apply them first.', {
+                count: t(files.length === 1 ? '{n} file' : '{n} files', { n: files.length }),
+                names: (
+                  <span className="mono">
+                    {files.slice(0, 5).join(', ')}
+                    {files.length > 5 ? ', …' : ''}
+                  </span>
+                )
+              })}
             </p>
           )}
           <p className="muted small">
-            It runs on your computer with your permissions and can change or delete files outside the change review. It is stopped after{' '}
-            {command.timeoutSeconds} s.
+            {t('It runs on your computer with your permissions and can change or delete files outside the change review. It is stopped after {seconds} s.', { seconds: command.timeoutSeconds })}
           </p>
           <label className="check small remember">
             <input type="checkbox" checked={remember} disabled={busy} onChange={(e) => setRemember(e.target.checked)} />
-            Always allow this exact command here, without asking
+            {t('Always allow this exact command here, without asking')}
           </label>
           {remember && (
             <p className="muted small">
-              Any agent in this workspace that can run commands may then run it
-              {command.cwd ? ' in this folder' : ''} without asking.
-              {files.length > 0 && ' Your choice about unapplied changes is remembered too.'} You can remove it in the Workspace tab.
+              {command.cwd
+                ? t('Any agent in this workspace that can run commands may then run it in this folder without asking.')
+                : t('Any agent in this workspace that can run commands may then run it without asking.')}{' '}
+              {files.length > 0 && `${t('Your choice about unapplied changes is remembered too.')} `}
+              {t('You can remove it in the Workspace tab.')}
             </p>
           )}
           <div className="command-actions">
             {files.length > 0 ? (
               <>
                 <button disabled={busy} onClick={() => void decide('apply-and-run')}>
-                  Apply changes and run
+                  {t('Apply changes and run')}
                 </button>
                 <button className="secondary" disabled={busy} onClick={() => void decide('run')}>
-                  Run without them
+                  {t('Run without them')}
                 </button>
               </>
             ) : (
               <button disabled={busy} onClick={() => void decide('run')}>
-                Run
+                {t('Run')}
               </button>
             )}
             <button className="secondary" disabled={busy} onClick={() => void decide('deny')}>
-              Don't run
+              {t("Don't run")}
             </button>
           </div>
         </>
@@ -486,6 +496,7 @@ function CommandCard({ command }: { command: LiveCommand }) {
   );
 }
 
+const STEP_LABEL: Record<ToolStep['status'], Label> = { running: 'running', ok: 'ok', error: 'failed' };
 const STEP_ICON: Record<ToolStep['status'], string> = { running: '…', ok: '✓', error: '✗' };
 
 /** The tools a reply used: open while it works, folded afterwards. */
@@ -499,21 +510,21 @@ function ToolSteps({ steps, live }: { steps: ToolStep[]; live: boolean }) {
   return (
     <details className="steps" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary className="small muted">
-        {steps.length} tool call{steps.length === 1 ? '' : 's'}
-        {failed > 0 && ` · ${failed} failed`}
+        {t(steps.length === 1 ? '{n} tool call' : '{n} tool calls', { n: steps.length })}
+        {failed > 0 && ` · ${t('{n} failed', { n: failed })}`}
       </summary>
       <ol className="step-list">
-        {live && steps.length > shown.length && <li className="muted small">… {steps.length - shown.length} earlier</li>}
+        {live && steps.length > shown.length && <li className="muted small">{t('… {n} earlier', { n: steps.length - shown.length })}</li>}
         {shown.map((step) => (
           <li key={step.id} className={`step step-${step.status}`} title={step.detail ?? undefined}>
-            <span className="step-icon" aria-label={step.status}>
+            <span className="step-icon" aria-label={t(STEP_LABEL[step.status])}>
               {STEP_ICON[step.status]}
             </span>
             <span className="mono">{step.name}</span> <span className="step-target">{step.target}</span>
             {step.detail && <span className="muted step-detail"> — {step.detail}</span>}
             {step.output !== null && (
               <details className="step-output">
-                <summary className="small muted">Output</summary>
+                <summary className="small muted">{t('Output')}</summary>
                 <pre className="command-output">{step.output}</pre>
               </details>
             )}
@@ -535,14 +546,14 @@ function ChangesNote({
 }) {
   const set = useChangeSets(workspaceId).data?.find((s) => s.id === changeSetId);
   if (!set) return null;
-  const state = { pending: 'waiting for review', applied: 'applied', rejected: 'rejected', reverted: 'reverted' }[set.status];
+  const state = ({ pending: 'waiting for review', applied: 'applied', rejected: 'rejected', reverted: 'reverted' } as const)[set.status];
   return (
     <div className={`changes-note changes-${set.status}`}>
       <span className="small">
-        Changed {set.files.length} file{set.files.length === 1 ? '' : 's'} · {state}
+        {t(set.files.length === 1 ? 'Changed {n} file' : 'Changed {n} files', { n: set.files.length })} · {t(state)}
       </span>
       <button className="secondary small-btn" onClick={() => onReview(set.id)}>
-        {set.status === 'pending' ? 'Review' : 'View'}
+        {t(set.status === 'pending' ? 'Review' : 'View')}
       </button>
     </div>
   );
@@ -601,8 +612,8 @@ function Composer({ conversationId, workspaceId }: { conversationId: string; wor
     const accepted: PendingImage[] = [];
     const problems: string[] = [];
     for (const file of files) {
-      if (!IMAGE_TYPES.includes(file.type)) problems.push(`${file.name || 'That file'} is not a PNG, JPEG, GIF or WebP image.`);
-      else if (file.size > MAX_IMAGE_BYTES) problems.push(`${file.name} is larger than 5 MB.`);
+      if (!IMAGE_TYPES.includes(file.type)) problems.push(t('{file} is not a PNG, JPEG, GIF or WebP image.', { file: file.name || t('That file') }));
+      else if (file.size > MAX_IMAGE_BYTES) problems.push(t('{file} is larger than 5 MB.', { file: file.name }));
       else {
         const data = new Uint8Array(await file.arrayBuffer());
         accepted.push({ key: crypto.randomUUID(), name: file.name || 'pasted image.png', data, url: URL.createObjectURL(file) });
@@ -610,7 +621,7 @@ function Composer({ conversationId, workspaceId }: { conversationId: string; wor
     }
     setImages((list) => {
       const room = MAX_IMAGES - list.length;
-      if (accepted.length > room) problems.push(`Attach at most ${MAX_IMAGES} images to a message.`);
+      if (accepted.length > room) problems.push(t('Attach at most {n} images to a message.', { n: MAX_IMAGES }));
       for (const extra of accepted.slice(Math.max(0, room))) URL.revokeObjectURL(extra.url);
       return [...list, ...accepted.slice(0, Math.max(0, room))];
     });
@@ -646,7 +657,7 @@ function Composer({ conversationId, workspaceId }: { conversationId: string; wor
     : department
       ? departments
           .filter((c) => c.title.toLowerCase().startsWith(department.query.toLowerCase()))
-          .map((c) => ({ key: c.id, text: `#${c.title}`, hint: 'Ask this department' }))
+          .map((c) => ({ key: c.id, text: `#${c.title}`, hint: t('Ask this department') }))
       : [];
   const completing = mention ?? department;
 
@@ -702,10 +713,10 @@ function Composer({ conversationId, workspaceId }: { conversationId: string; wor
   const memberCount = members.data?.length ?? 0;
   const placeholder =
     memberCount === 1
-      ? `Message @${members.data![0]!.name}…`
+      ? t('Message @{agent}…', { agent: members.data![0]!.name })
       : memberCount > 1
-        ? 'Mention who should answer with @name…'
-        : 'Write a message…';
+        ? t('Mention who should answer with @name…')
+        : t('Write a message…');
 
   return (
     <form
@@ -735,27 +746,27 @@ function Composer({ conversationId, workspaceId }: { conversationId: string; wor
                 void window.agentDesk.runs.cancelConversation(conversationId).catch((err: unknown) => setError(errorText(err)))
               }
             >
-              Stop all
+              {t('Stop all')}
             </button>
           )}
           {replying.map((m) => (
             <span key={m.id} className="replying-item">
               <span className={asking.has(m.runId!) ? 'small attention' : 'muted small'}>
-                @{m.authorName ?? 'agent'} {asking.has(m.runId!) ? 'is waiting for your approval to run a command' : 'is replying…'}
+                {t(asking.has(m.runId!) ? '@{agent} is waiting for your approval to run a command' : '@{agent} is replying…', { agent: m.authorName ?? t('agent') })}
               </span>
               <button
                 type="button"
                 className="secondary small-btn"
                 onClick={() => void window.agentDesk.runs.cancel(m.runId!).catch((err: unknown) => setError(errorText(err)))}
               >
-                Stop
+                {t('Stop')}
               </button>
             </span>
           ))}
         </div>
       )}
       {candidates.length > 0 && (
-        <div className="mention-list" role="listbox" aria-label={mention ? 'Mention an agent' : 'Ask a department'}>
+        <div className="mention-list" role="listbox" aria-label={mention ? t('Mention an agent') : t('Ask a department')}>
           {candidates.slice(0, 6).map((candidate, i) => (
             <button
               type="button"
@@ -770,15 +781,15 @@ function Composer({ conversationId, workspaceId }: { conversationId: string; wor
               {candidate.hint && <span className="muted small"> {candidate.hint}</span>}
             </button>
           ))}
-          <span className="muted small mention-hint">Tab to complete</span>
+          <span className="muted small mention-hint">{t('Tab to complete')}</span>
         </div>
       )}
       {images.length > 0 && (
-        <ul className="pending-images" aria-label="Images to send">
+        <ul className="pending-images" aria-label={t('Images to send')}>
           {images.map((image) => (
             <li key={image.key} className="pending-image">
               <img src={image.url} alt={image.name} title={image.name} />
-              <button type="button" className="icon-btn small" onClick={() => removeImage(image.key)} aria-label={`Remove ${image.name}`}>
+              <button type="button" className="icon-btn small" onClick={() => removeImage(image.key)} aria-label={t('Remove {image}', { image: image.name })}>
                 ×
               </button>
             </li>
@@ -791,8 +802,8 @@ function Composer({ conversationId, workspaceId }: { conversationId: string; wor
           className="secondary attach-btn"
           onClick={() => picker.current?.click()}
           disabled={images.length >= MAX_IMAGES}
-          title="Attach images (or paste or drop them here)"
-          aria-label="Attach images"
+          title={t('Attach images (or paste or drop them here)')}
+          aria-label={t('Attach images')}
         >
           +
         </button>
@@ -819,11 +830,11 @@ function Composer({ conversationId, workspaceId }: { conversationId: string; wor
           onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
           onKeyDown={onKeyDown}
           onPaste={onPaste}
-          aria-label="Message"
-          title="Enter sends, Shift+Enter adds a line"
+          aria-label={t('Message')}
+          title={t('Enter sends, Shift+Enter adds a line')}
         />
         <button type="submit" disabled={sending || !canSend}>
-          Send
+          {t('Send')}
         </button>
       </div>
     </form>
