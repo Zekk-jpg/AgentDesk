@@ -276,6 +276,22 @@ describe('OpenAI-compatible adapter', () => {
     await expect(run).rejects.toThrow();
   });
 
+  it('replays a call that was cut off at the output limit without its broken arguments', async () => {
+    const cut =
+      [
+        chunk({ tool_calls: [{ index: 0, id: 'call_a', type: 'function', function: { name: 'read_file', arguments: '{"path":"a"}' } }] }),
+        chunk({ tool_calls: [{ index: 1, id: 'call_b', type: 'function', function: { name: 'read_file', arguments: '{"path":"b' } }] }),
+        chunk({}, 'length')
+      ]
+        .map((c) => `data: ${JSON.stringify(c)}\n\n`)
+        .join('') + 'data: [DONE]\n\n';
+    const { fetchFn } = fakeFetch(() => sse(cut));
+    const provider = createProvider({ kind: 'openai-compatible', baseUrl: 'http://localhost:11434/v1', apiKey: null, fetch: fetchFn });
+    const result = await provider.chat({ ...request('llama3'), tools: [readFileTool] });
+    expect(result.stopReason).toBe('max_tokens');
+    expect(result.providerData).toMatchObject([{ id: 'call_a', function: { arguments: '{"path":"a"}' } }, { id: 'call_b', function: { arguments: '{}' } }]);
+  });
+
   it('collects streamed tool calls and sends tool results back as tool messages', async () => {
     const toolStream =
       [

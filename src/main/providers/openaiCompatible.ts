@@ -95,9 +95,10 @@ export class OpenAICompatibleProvider implements ChatProvider {
         text,
         toolCalls,
         usage,
-        // Sent back as-is so the server sees exactly the calls it made.
+        // Sent back as-is so the server sees exactly the calls it made; but servers refuse
+        // arguments that were cut off at the output limit.
         providerData: finished.length
-          ? finished.map((c, i) => ({ id: c.id || `call_${i}`, type: 'function', function: { name: c.name, arguments: c.arguments || '{}' } }))
+          ? finished.map((c, i) => ({ id: c.id || `call_${i}`, type: 'function', function: { name: c.name, arguments: (finish === 'length' && !isJson(c.arguments) ? '' : c.arguments) || '{}' } }))
           : undefined
       };
     } catch (error) {
@@ -128,6 +129,15 @@ export class OpenAICompatibleProvider implements ChatProvider {
     if (error instanceof OpenAI.APIConnectionError) return new ProviderError(`Could not reach ${where}. Is the server running?`);
     if (error instanceof OpenAI.APIError) return new ProviderError(`${where} error ${error.status ?? ''}: ${error.message}`.trim());
     return error;
+  }
+}
+
+function isJson(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
   }
 }
 

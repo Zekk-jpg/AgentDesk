@@ -118,7 +118,8 @@ Each phase ends with something that runs, with tests. Done: phases 1 to 6.
      take turns, and the pending set can't be applied or rejected while one is working.
    - A stopped or failed run's changes are still kept for review.
    - Tool inputs are validated with zod; bad input, unknown tools and sandbox violations come
-     back to the model as error results. A tool call cut off at the output limit is never run.
+     back to the model as error results. A tool call cut off at the output limit is never run;
+     the agent is told so and can go on in smaller parts, twice in a reply.
      Anthropic tools use eager input streaming; replies are replayed to the API unchanged.
    - Apply checks every file's hash first and writes all files or none (temp file + rename,
      with rollback). Revert checks that the files are still as applied. Both can be forced

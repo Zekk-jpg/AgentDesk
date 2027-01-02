@@ -438,9 +438,25 @@ describe('tool use', () => {
     const coder = await makeAgent('coder');
     fake.script = async () => ({ stopReason: 'max_tokens', toolCalls: [toolCall('t1', 'write_file', { path: 'README.md', content: 'trunc' })] });
     await say('Write a lot');
-    expect(fake.requests).toHaveLength(1);
+    // Two more tries, then it ends.
+    expect(fake.requests).toHaveLength(3);
     expect(readme()).toBe('# Title\n');
     expect(agentMessages()[0]).toMatchObject({ status: 'error', error: expect.stringContaining('tool was not run'), changeSetId: null });
+  });
+
+  it('runs the complete calls of a cut-off answer, and lets the agent write the rest in parts', async () => {
+    await makeAgent('coder');
+    fake.script = async (_request, n) => {
+      if (n === 1) return { stopReason: 'max_tokens', toolCalls: [toolCall('t1', 'write_file', { path: 'a.txt', content: 'whole' }), toolCall('t2', 'write_file', { path: 'b.txt', content: 'trunc' })] };
+      if (n === 2) return { stopReason: 'tool_use', toolCalls: [toolCall('t3', 'write_file', { path: 'b.txt', content: 'first part' })] };
+      return { stopReason: 'end' };
+    };
+    await say('Write two files');
+    const told = fake.requests[1]!.messages.at(-1) as { results: { callId: string; content: string; isError: boolean }[] };
+    expect(told.results).toMatchObject([{ callId: 't1', isError: false }, { callId: 't2', isError: true, content: expect.stringContaining('in parts') }]);
+    const message = agentMessages()[0]!;
+    expect(message).toMatchObject({ status: 'complete', error: null });
+    expect(changeSets.get(message.changeSetId!).files.map((f) => [f.path, f.after])).toEqual([['a.txt', 'whole'], ['b.txt', 'first part']]);
   });
 
   it('gives read-only agents no write tools and no agents without access any tools', async () => {

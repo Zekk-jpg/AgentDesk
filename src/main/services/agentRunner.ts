@@ -149,6 +149,11 @@ const WRAP_UP_LIMIT =
 const WRAP_UP =
   'You have used all your steps for this reply. Do not call any more tools. Summarize what you did, what you changed, and what is still left to do.';
 
+/** How often in one reply an agent may go on after a tool call was cut off at the model's output limit. */
+const MAX_CUT_OFFS = 2;
+const CUT_OFF =
+  "Not run: your answer reached the model's output limit while you were writing this call. Calls before it in the same answer were run. Write less in one answer: you can still make several calls, but give a long file in parts (create it with the first part, then add the rest in your next answers).";
+
 const totalTokens = (usage: TokenUsage) => usage.inputTokens + usage.outputTokens;
 
 /** What a call used; providers that don't report it are estimated (about 4 characters a token). */
@@ -639,6 +644,7 @@ export class AgentRunner {
       const system = this.systemPrompt(agent, conversation, chain, tools.length > 0, canRunCommands, context.summary);
       let wrapUp = false;
       let shortened = false;
+      let cutOffs = 0;
 
       for (let iteration = 1; ; iteration++) {
         turnStart = text.length;
@@ -736,14 +742,15 @@ export class AgentRunner {
           if (result.stopReason === 'max_tokens') error = 'The reply reached the output limit and was cut short.';
           break;
         }
-        if (result.stopReason === 'max_tokens') {
-          // A tool input cut off at the limit can still look valid: never run it.
+
+        // Only the last call can be incomplete. The agent is told, so it can write it in parts.
+        const cutOff = result.stopReason === 'max_tokens';
+        const results = await this.runTools(runId, conversation.id, iteration, tools, toolContext!, calls, cutOff);
+        if (cutOff && ++cutOffs > MAX_CUT_OFFS) {
           status = 'error';
-          error = 'The reply reached the output limit while calling a tool, so the tool was not run.';
+          error = "The reply kept reaching the model's output limit while calling a tool, so that tool was not run. Ask for less at once, or choose a model that can write longer answers.";
           break;
         }
-
-        const results = await this.runTools(runId, conversation.id, iteration, tools, toolContext!, calls);
         // Stop while there is still room for one more call like this one, to sum up.
         const nearLimit = this.limitReached(conversation, chain.request, 2 * used);
         wrapUp = iteration >= agent.maxSteps || nearLimit;
@@ -842,11 +849,14 @@ export class AgentRunner {
     iteration: number,
     tools: ReturnType<typeof toolsFor>,
     ctx: ToolContext,
-    calls: ToolCall[]
+    calls: ToolCall[],
+    lastCutOff: boolean
   ): Promise<ToolResult[]> {
     const results: ToolResult[] = [];
     for (const call of calls) {
       const prepared = prepareCall(tools, ctx, call.name, call.input);
+      // An input cut off at the output limit can still look valid: never run it.
+      if (lastCutOff && call === calls.at(-1)) prepared.run = () => ({ ok: false, content: CUT_OFF, summary: 'cut off at the output limit' });
       let step: ToolStep = this.toolCalls.start({ runId, iteration, name: call.name, target: prepared.target, input: call.input });
       this.events.emit({ type: 'run.step', conversationId, step });
       const started = performance.now();
